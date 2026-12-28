@@ -1,0 +1,15 @@
+html, body { margin: 0; height: 100%; overflow: hidden; background: #3e241c; }
+body { font-family: Poppins, "Trebuchet MS", sans-serif; overscroll-behavior: none; }
+canvas { position: fixed; touch-action: none; user-select: none; -webkit-user-select: none;
+         -webkit-touch-callout: none; }
+#loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+           background: #f2e6d1; color: #8e2426; font-size: 24px; text-align: center; padding: 24px; }
+#loading[hidden], #credits[hidden] { display: none; }
+#rotate { display: none; }
+#credits { position: fixed; left: 10px; bottom: 6px; color: #f2e6d1; font-size: 12px;
+           text-shadow: 0 1px 3px #000; }
+@media (orientation: portrait) and (max-width: 700px) {
+  #rotate { display: flex; position: fixed; inset: 0; z-index: 2; align-items: center;
+            justify-content: center; text-align: center; padding: 32px; background: #f2e6d1;
+            color: #8e2426; font-size: 22px; }
+}
