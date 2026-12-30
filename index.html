@@ -3,8 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Griddle</title>
+<title>Griddle - a word hunt in a hot pan</title>
 <meta name="description" content="Find words on a skillet of pancakes before time runs out.">
+<meta property="og:title" content="Griddle">
+<meta property="og:description" content="Find words on a skillet of pancakes before time runs out. A new board every day.">
 <meta name="theme-color" content="#3e241c">
 <link rel="icon" href="favicon.png">
 <link rel="stylesheet" href="style.css">
@@ -12,10 +14,15 @@
 <body>
 <canvas id="game" aria-label="Griddle word game"></canvas>
 <div id="loading">Warming up the stove...</div>
-<div id="rotate">Turn your phone sideways to play Griddle.</div>
-<a id="credits" href="credits.html" target="_blank" rel="noopener" hidden>Credits</a>
+<nav id="links" hidden>
+<a href="credits.html">Credits</a>
+<a href="privacy.html">Privacy</a>
+<a href="flashing.html">Flashing lights warning</a>
+</nav>
 <noscript>Griddle needs JavaScript.</noscript>
 <script src="config.js"></script>
+<script src="owner.js"></script>
+<script src="gif.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
