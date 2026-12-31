@@ -5,5 +5,5 @@ window.GRIDDLE_OWNER = {
   // Your AdSense publisher ID, like "ca-pub-1234567890123456". No ads while this is empty.
   adsenseId: "ca-pub-3056852388096019",
   // true: Google shows harmless test ads. Set false when you are ready to earn.
-  testAds: false,
+  testAds: true,
 };
