@@ -374,7 +374,7 @@ function loadMore(art, dark) {
 }
 
 // ------------------------------------------------------------- drawing toolkit
-const canvas = document.getElementById("game");
+let canvas = document.getElementById("game");           // phones swap in a fresh one; see freshCanvas()
 let ctx = canvas.getContext("2d");                     // paintOn() swaps it for a moment
 const css = (c, a = 1) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 const mix = (a, b, t) => {
@@ -2306,6 +2306,16 @@ function resize() {
   App.scale = canvas.width / W;
 }
 
+// iPhone Safari can show the canvas the page loaded with at a low resolution, soft all over.
+// One made by script, and sized before it is first drawn on, comes out sharp.
+function freshCanvas() {
+  const fresh = canvas.cloneNode(false);
+  canvas.replaceWith(fresh);
+  canvas = fresh;
+  resize();
+  ctx = canvas.getContext("2d");
+}
+
 function toCanvas(event) {
   const box = canvas.getBoundingClientRect();
   return [(event.clientX - box.left) * W / box.width, (event.clientY - box.top) * H / box.height];
@@ -2392,9 +2402,10 @@ async function main() {
     resize();
     const more = loadMore(art, App.dark);
     if (tall) await more;                              // a phone needs them right away
+    loading.hidden = true;
+    if (tall) freshCanvas();                            // before listen(), which holds on to it
     listen();
     Ads.start();
-    loading.hidden = true;
     requestAnimationFrame(frame);
   } catch (error) {
     console.error(error);
