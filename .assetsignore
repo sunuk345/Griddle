@@ -6,6 +6,8 @@ node_modules
 .dev.vars*
 .env*
 worker.js
+mp_rules.js
+mp_server.js
 schema.sql
 package.json
 package-lock.json
