@@ -373,6 +373,54 @@ function loadMore(art, dark) {
       .catch(e => { console.warn(e); delete art.asked[name]; })));     // ask again next time
 }
 
+// ------------------------------------------------------------------ gold pancakes
+// Spell the name of the game and you get extra time, and gold pancakes until the game is over.
+const GOLD_WORD = "GRIDDLE", GOLD_SECONDS = 30;
+const GOLD_STOPS = [[0, [58, 32, 4]], [70, [132, 78, 6]], [125, [204, 142, 14]], [165, [244, 188, 32]],
+  [200, [255, 218, 72]], [255, [255, 250, 205]]];
+function gild(source) {                                  // the same pancake, recoloured by how light it is
+  const cut = document.createElement("canvas");
+  cut.width = source.width; cut.height = source.height; cut.res = source.res;
+  const g = cut.getContext("2d");
+  g.drawImage(source, 0, 0);
+  const data = g.getImageData(0, 0, cut.width, cut.height), p = data.data;
+  for (let i = 0; i < p.length; i += 4) {
+    if (!p[i + 3]) continue;
+    const light = Math.max(0, Math.min(255, (0.3 * p[i] + 0.59 * p[i + 1] + 0.11 * p[i + 2] - 150) * 1.35 + 162));
+    let k = 1;
+    while (GOLD_STOPS[k][0] < light) k++;
+    const [a, from] = GOLD_STOPS[k - 1], [b, to] = GOLD_STOPS[k], t = (light - a) / (b - a);
+    for (let n = 0; n < 3; n++) p[i + n] = from[n] + (to[n] - from[n]) * t;
+  }
+  g.putImageData(data, 0, 0);
+  g.globalCompositeOperation = "source-atop";            // a metal sheen from the top left
+  const sheen = g.createLinearGradient(0, 0, cut.width, cut.height);
+  [[0.18, 0], [0.32, 0.55], [0.46, 0], [0.72, 0], [0.8, 0.22], [0.9, 0]]
+    .forEach(([at, a]) => sheen.addColorStop(at, `rgba(255,255,240,${a})`));
+  g.fillStyle = sheen;
+  g.fillRect(0, 0, cut.width, cut.height);
+  return cut;
+}
+const gilded = new WeakMap();                            // per art set, each picture made when first wanted
+function goldCakes(art) {
+  if (!gilded.has(art)) {
+    const made = {};
+    gilded.set(art, new Proxy(made, { get: (_, name) => made[name] || (made[name] = gild(art[name])) }));
+  }
+  return gilded.get(art);
+}
+function twinkle(x, y, r, alpha) {                       // an eight-pointed glint
+  if (alpha <= 0) return;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, alpha); ctx.fillStyle = "#fffbe6"; ctx.shadowColor = "#ffd84a"; ctx.shadowBlur = 10;
+  ctx.beginPath();
+  for (let n = 0; n < 8; n++) {
+    const a = n * Math.PI / 4, reach = n % 2 ? r * 0.22 : r;
+    ctx.lineTo(x + Math.cos(a) * reach, y + Math.sin(a) * reach);
+  }
+  ctx.closePath(); ctx.fill(); ctx.restore();
+}
+
 // ------------------------------------------------------------- drawing toolkit
 let canvas = document.getElementById("game");           // phones swap in a fresh one; see freshCanvas()
 let ctx = canvas.getContext("2d");                     // paintOn() swaps it for a moment
@@ -539,7 +587,7 @@ const App = {
       path: [], typed: "", dragging: false, lastXY: [0, 0], note: null, deadline: 0,
       flips: new Map(), swaps: new Map(), timeoutAt: null, bonusAt: null, bonusSeconds: 0, smoke: [],
       lastTick: null, shown: 0, queued: 0, nextDrop: 0, droppedAt: 0, clearAt: null,
-      slide: null, peek: false, leaf: {}, sharing: null,
+      slide: null, peek: false, leaf: {}, sharing: null, golden: false,
     });
   },
 
@@ -587,6 +635,7 @@ const App = {
         this.game.found = [...record.words];
         this.game.log = [...record.words];
         this.game.score = total(record.words);
+        this.golden = record.words.includes(GOLD_WORD);
         this.state = "over";
         this.refreshScores(day);
         this.loadCommon(day);
@@ -920,17 +969,23 @@ const App = {
     }
     this.queued += Math.floor(gained / R.PANCAKE_POINTS);
     path.forEach((i, n) => this.flips.set(i, [now + n * 0.06, oldBurn, false]));
+    const treat = word === GOLD_WORD ? GOLD_SECONDS : 0;     // the name of the house
+    if (treat) {
+      this.golden = true;
+      this.deadline += treat;
+      this.bonusAt = now; this.bonusSeconds = treat;
+    }
     if (filled && this.rules().plates) {                // this griddle is done
       this.game.plates++;
       this.game.stack = 0;
       this.queued = this.game.stackSize - this.shown;
       const extra = this.rules().plateBonus;
       this.slide = { from: now + SLIDE_WAIT, left: this.deadline - now + extra, burn: oldBurn, board: null };
-      this.bonusAt = now; this.bonusSeconds = extra;
+      this.bonusAt = now; this.bonusSeconds = extra + treat;
     } else if (filled) {
       const bonus = this.rules().bonus * filled;
       this.deadline += bonus;
-      this.bonusAt = now; this.bonusSeconds = bonus;
+      this.bonusAt = now; this.bonusSeconds = bonus + treat;
       if (oldBurn)                                     // saved! everything flips over
         for (let i = 0; i < this.game.size ** 2; i++)
           this.flips.set(i, [now + (Math.floor(i / this.game.size) + i % this.game.size) * 0.05,
@@ -989,7 +1044,7 @@ const App = {
 
   // ---- input
   // where the pan's middle is on the screen, and how much its pancakes are enlarged
-  panSpot() { return [tall ? W / 2 : PAN_X, tall ? TALL_PAN : PAN_Y, this.game.size === 3 ? 1.25 : 1]; },
+  panSpot() { return [tall ? W / 2 : PAN_X, tall ? TALL_PAN : PAN_Y, { 3: 1.25, 5: 0.8 }[this.game.size] || 1]; },
   cellAt(x, y) {
     const [px, py, zoom] = this.panSpot();
     x = (x - px) / zoom + PAN_X; y = (y - py) / zoom + PAN_Y;
@@ -1257,7 +1312,7 @@ const App = {
       () => this.startDaily()],
       ["ADDITIONAL\nGAME MODES", "More ways to play", () => this.openPage("modes"), 27],
       ["LEADERBOARD", "See the leaders", () => this.showScores(), 34],
-      ["RULES", "How to play", () => this.openPage("rules")],
+      ["MULTIPLAYER", "Cook with friends", () => this.openMultiplayer(), 34],
       ["SETTINGS", 'The "Kitchen"', () => this.openPage("settings")]];
     items.forEach(([name, blurb, action, size = 36], n) => {
       const top = y + 49 + n * 126;
@@ -1312,7 +1367,7 @@ const App = {
       }
       top += 8;
     });
-    this.button(x + w / 2 - 70, y + h - 92, 140, 46, "Back", () => this.openPage("main"));
+    this.button(x + w / 2 - 70, y + h - 92, 140, 46, "Back", () => this.openPage("settings"));
   },
   pageSettings(x, y, w, h) {
     this.text("SETTINGS", x + w / 2, y + 78, 46, RED, "center");
@@ -1335,7 +1390,8 @@ const App = {
       this.text(value, x + w - 14, top + (note ? 22 : 32), 22, DEEP_TEAL, "right");
     });
     this.drawSlider(x, y + 228, w);
-    this.button(x + w / 2 - 70, y + h - 92, 140, 46, "Back", () => this.openPage("main"));
+    this.button(x + w / 2 - 148, y + h - 92, 140, 46, "Rules", () => this.openPage("rules"), TEAL);
+    this.button(x + w / 2 + 8, y + h - 92, 140, 46, "Back", () => this.openPage("main"));
   },
 
   drawSlider(x, y, w) {
@@ -1584,6 +1640,7 @@ const App = {
     const now = this.now(), art = this.art, wide = PAN_R / zoom, size = this.game.size;
     picture(art.glow, PAN_X - wide, PAN_Y - wide, 70 + burn * 14 + 8 * Math.sin(now * 1.6), wide * 2, wide * 2);
     const path = this.dragging ? this.path : this.peek ? this.traced() : [];
+    const cakes = this.golden ? goldCakes(art) : art;
     const airborne = [], half = wideOf(art.cake00) / 2;
     for (let i = 0; i < size * size; i++) {
       const [x, y] = center(i);
@@ -1598,9 +1655,9 @@ const App = {
       const shownBurn = flip && flip[2] ? flip[1] : burn;
       const look = (i * 7 + Math.floor(i / 4)) % 4;
       if (path.includes(i)) {
-        const lit = art[`lit${look}${shownBurn}`];
+        const lit = cakes[`lit${look}${shownBurn}`];
         picture(lit, x - wideOf(lit) / 2, y - highOf(lit) / 2);
-      } else picture(art[`cake${look}${shownBurn}`], x - half, y - half);
+      } else picture(cakes[`cake${look}${shownBurn}`], x - half, y - half);
     }
     for (let n = 1; n < path.length; n++) {            // syrup between the pancakes
       const [ax, ay] = center(path[n - 1]), [bx, by] = center(path[n]);
@@ -1614,7 +1671,7 @@ const App = {
       const up = 34 * Math.sin(Math.PI * f);
       const shownBurn = flip[2] ? (f > 0.5 ? 0 : flip[1]) : burn;
       const look = (i * 7 + Math.floor(i / 4) + Math.floor(turn + 0.5) + 1) % 4;
-      picture(art[`cake${look}${shownBurn}`], x - size / 2, y - up - h / 2, 255, size, h);
+      picture(cakes[`cake${look}${shownBurn}`], x - size / 2, y - up - h / 2, 255, size, h);
     }
     const [dark, bright, halo] = this.dark ? [[46, 30, 26], [116, 34, 32], [184, 156, 112]]
       : [ESPRESSO, DEEP_RED, [252, 228, 172]];
@@ -1631,6 +1688,11 @@ const App = {
       const image = letterImage(face === "QU" ? "Qu" : face, path.includes(i) ? bright : dark, halo);
       picture(image, x - square / 2, y - high / 2, 255, square, high);
     }
+    if (this.golden)                                     // now and then one of them catches the light
+      for (let i = 0; i < size * size; i++) {
+        const [x, y] = center(i), beat = (now * 0.55 + i * 0.618) % 1;
+        twinkle(x + 32 * Math.cos(i * 2.1), y + 32 * Math.sin(i * 2.1) - 6, 13, 1 - Math.abs(beat - 0.5) * 7);
+      }
     for (const [x, y, born, drift] of this.smoke) {
       const f = (now - born) / SMOKE_TIME;
       if (f < 1) {
@@ -1712,7 +1774,7 @@ const App = {
     for (let n = 0; n < this.shown; n++) {
       let [px, py] = spot(n);
       if (n === this.shown - 1 && !lift) py -= 34 * Math.max(0, 1 - (now - this.droppedAt) / 0.12);
-      picture(art["side" + n % 3], px, py - 34 * lift, 255 * (1 - lift));
+      picture((this.golden ? goldCakes(art) : art)["side" + n % 3], px, py - 34 * lift, 255 * (1 - lift));
     }
     if (this.shown && now - this.droppedAt > 0.12)
       picture(art.butter, mid - 24, base - 40 - (this.shown - 1) * 29 - 34 * lift, 255 * (1 - lift));
@@ -1942,11 +2004,12 @@ const App = {
   },
 
   // ---- time out: flashbang, then a fading, unimpressed face
-  drawTimeout() {
+  drawTimeout(plain) {                                 // plain: the flash and nothing else
     const t = this.now() - this.timeoutAt, soft = this.settings.soft_flash, total = R.TIMEOUT_SECONDS;
     rect(INK, 0, 0, W, H, 110 * Math.max(0, 1 - t / total));
     const white = t < 0.2 ? 255 : 255 * Math.max(0, 1 - (t - 0.2) / 1.2);
     rect(WHITE, 0, 0, W, H, white * (soft ? 0.35 : 1));
+    if (plain) return;
     const fade = t < 0.2 ? 1 : Math.max(0, 1 - (t - 0.2) / (total - 0.2));
     const draw = () => {
       if (t > 0.08 || soft) {

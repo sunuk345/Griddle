@@ -8,6 +8,9 @@
 //   POST /api/line   {player, name, rounds}         rounds: [{board, words}], one per griddle
 //   POST /api/name   {player, from, name}           rename your own scores on both boards
 
+import { multiplayer } from "./mp_server.js";
+export { Lobby, Directory } from "./mp_server.js";
+
 const json = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -344,6 +347,7 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
+      if (url.pathname.startsWith("/api/mp/")) return await multiplayer(request, env, url);
       if (url.pathname === "/api/score" && request.method === "POST") return await submit(env, request);
       if (url.pathname === "/api/scores" && request.method === "GET") {
         const day = url.searchParams.get("day") || centralDate(Date.now());

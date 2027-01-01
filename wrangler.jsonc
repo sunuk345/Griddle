@@ -5,6 +5,12 @@
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },
   "assets": { "directory": ".", "binding": "ASSETS" },
+  // multiplayer: one object per lobby, and one that keeps the list of lobbies
+  "durable_objects": { "bindings": [
+    { "name": "LOBBY", "class_name": "Lobby" },
+    { "name": "DIRECTORY", "class_name": "Directory" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lobby", "Directory"] }],
   "d1_databases": [
     { "binding": "DB", "database_name": "griddle", "database_id": "07ff23ee-de08-402c-a32d-e5f98276f666" }
   ],
