@@ -20,17 +20,21 @@ const INK = [43, 24, 38], FLASH_YELLOW = [255, 214, 74], PIX = 3;
 const FLIP_TIME = 0.55, SMOKE_TIME = 2.6, SUNRISE = 40, SMOKE_PUFFS = 26, SMOKE_ALPHA = 75;
 // How the modes differ. stack: pancakes in a full stack. bonus: the seconds it adds.
 // swaps: the first letter of every word you make turns into a new one as its pancake flips.
-// plates: a full stack finishes the griddle, and a new one slides in. No time is added.
+// plates: a full stack finishes the griddle, adds plateBonus seconds and slides in a new one.
+// fewE: a board with two Es is only sometimes kept, and one with three or more never is.
+// maxWords: boards with more words than this are rolled again.
 // seconds: the starting timer, if it isn't the usual one.
 const MODES = {
   daily: { name: "Daily", size: 4, words: R.MIN_WORDS, stack: R.STACK_SIZE, bonus: R.STACK_BONUS },
   infinite: { name: "Infinite", size: 4, words: R.MIN_WORDS, stack: R.STACK_SIZE, bonus: R.STACK_BONUS },
   kitchen: { name: "Kitchen Master", size: 4, words: R.MIN_WORDS, stack: 6, bonus: 10, swaps: true },
-  line: { name: "Line Cook", size: 3, words: 30, stack: 6, seconds: 90, plates: true },
+  line: { name: "Line Cook", size: 3, words: 25, maxWords: 80, fewE: true, stack: 6, seconds: 90,
+    plates: true, plateBonus: 3 },
 };
 // Kitchen Master's new letters get wilder over the first hotAfter words. At the start they
 // come up about as often as on the dice and at least `easy` words are left to find. By the
 // end, `wild` of the odds are spread evenly over A to Z and only `hard` words are promised.
+const DOUBLE_E = 0.22;                                 // how often a second E gets through (fewE)
 const KITCHEN = { hotAfter: 25, wild: 0.7, easy: 30, hard: 4 };
 const SLIDE_WAIT = 0.75, SLIDE_TIME = 0.8;              // Line Cook: the last flip, then the new pan
 const SHARE_W = 600, SHARE_H = 640, SHARE_SCALE = 1.2, SHARE_TIME = 2.2;     // the share picture
@@ -142,14 +146,17 @@ class Game {
 
   // A new game. found: words on this board. log: every word of the game, which is the
   // same thing except in Line Cook, where plates counts the griddles finished.
-  restart() { this.found = []; this.log = []; this.score = 0; this.stack = 0; this.plates = 0; }
+  // rounds: the finished griddles of a Line Cook game, which the leaderboard checks.
+  restart() { this.found = []; this.log = []; this.score = 0; this.stack = 0; this.plates = 0; this.rounds = []; }
+  round() { return { board: this.board, words: this.found }; }
 
-  setRules({ size, words, stack }) {
+  setRules({ size, words, stack, maxWords = Infinity, fewE = false }) {
     this.size = size; this.minWords = words; this.stackSize = stack;
+    this.maxWords = maxWords; this.fewE = fewE;
   }
 
   newBoard() {
-    let best = null;
+    let best = null, missBy = Infinity;
     for (let tries = 0; tries < 200; tries++) {
       const dice = [...R.DICE];
       for (let i = dice.length - 1; i > 0; i--) {
@@ -158,9 +165,13 @@ class Game {
       }
       dice.length = this.size ** 2;
       this.board = dice.map(d => { const f = d[randInt(d.length)]; return f === "Q" ? "QU" : f; });
+      const es = this.board.filter(f => f === "E").length;
+      if (this.fewE && tries < 199 && (es > 2 || es === 2 && Math.random() >= DOUBLE_E)) continue;
       const solutions = this.solve();
-      if (!best || solutions.size > best[1].size) best = [this.board, solutions, dice];
-      if (solutions.size >= this.minWords) break;
+      // how far the word count is from what this mode wants; the closest board is kept
+      const off = Math.max(0, this.minWords - solutions.size, solutions.size - this.maxWords);
+      if (off < missBy) [best, missBy] = [[this.board, solutions, dice], off];
+      if (!off) break;
     }
     [this.board, this.solutions, this.dice] = best;
     this.seen = new Set(this.solutions);
@@ -319,6 +330,8 @@ const Ads = {
 
 // -------------------------------------------------------------------- pictures
 const arts = {};
+const ART = GRIDDLE.artScale || 1;                      // picture pixels per screen unit
+const artFile = (dark, name) => `assets/art/${dark ? "night" : "day"}/${name}${ART > 1 ? `_${ART}x` : ""}.webp`;
 // Pictures only some screens need. They load after the game has started.
 const MORE = ["modes", "bare", "pan"], MORE_TALL = ["tall", "pan", "modes_tall"];
 const BIG = ["stove", "far", "near", "far_dawn", "near_dawn", "card", "title"];
@@ -326,7 +339,7 @@ const BIG = ["stove", "far", "near", "far_dawn", "near_dawn", "card", "title"];
 function loadImage(src) {
   return new Promise((ok, no) => {
     const image = new Image();
-    image.onload = () => ok(image);
+    image.onload = () => { image.res = ART; ok(image); };
     image.onerror = () => no(new Error("Could not load " + src));
     image.src = src;
   });
@@ -336,13 +349,13 @@ function loadImage(src) {
 function loadArt(dark) {
   const mode = dark ? "night" : "day";
   if (!arts[mode]) {
-    arts[mode] = Promise.all([...BIG, "sprites"].map(n => loadImage(`assets/art/${mode}/${n}.webp`)))
+    arts[mode] = Promise.all([...BIG, "sprites"].map(n => loadImage(artFile(dark, n))))
       .then(images => {
         const sheet = images.pop();
         const art = Object.fromEntries(BIG.map((n, i) => [n, images[i]]));
         for (const [name, [x, y, w, h]] of Object.entries(GRIDDLE.sprites[mode])) {
           const cut = document.createElement("canvas");
-          cut.width = w; cut.height = h;
+          cut.width = w; cut.height = h; cut.res = ART;
           cut.getContext("2d").drawImage(sheet, x, y, w, h, 0, 0, w, h);
           art[name] = cut;
         }
@@ -356,7 +369,7 @@ function loadArt(dark) {
 function loadMore(art, dark) {
   art.asked = art.asked || {};
   return Promise.all((tall ? MORE_TALL : MORE).map(name => art.asked[name] = art.asked[name] ||
-    loadImage(`assets/art/${dark ? "night" : "day"}/${name}.webp`).then(image => { art[name] = image; })
+    loadImage(artFile(dark, name)).then(image => { art[name] = image; })
       .catch(e => { console.warn(e); delete art.asked[name]; })));     // ask again next time
 }
 
@@ -376,7 +389,9 @@ function width(value, size, bold = true) {
   return ctx.measureText(value).width;
 }
 
-function picture(image, x, y, alpha = 255, w = image.width, h = image.height) {
+// image.res: how many of the picture's pixels make one screen unit
+const wideOf = image => image.width / (image.res || 1), highOf = image => image.height / (image.res || 1);
+function picture(image, x, y, alpha = 255, w = wideOf(image), h = highOf(image)) {
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha / 255));
   ctx.drawImage(image, x, y, w, h);
   ctx.globalAlpha = 1;
@@ -477,6 +492,8 @@ const App = {
   lastSpot: null, settings: { muted: false, soft_flash: false, dark: false, volume: 100 },
   player: { id: "", name: "", days: {} }, mode: "infinite", day: "", scores: null, scoreDay: "",
   slider: null, sliding: false, pending: null, flash: null, loadingDay: false,
+  common: null, fromEnd: false,
+  lineScores: null, tab: "daily", scroll: { daily: 0, line: 0 }, scrollers: [], grab: null,
   state: "menu", page: "main", mouse: [-1, -1], buttons: [], wordSpots: [],
   art: null, game: null, defs: {}, opened: 0, view: [0, 0, 1],
 
@@ -528,13 +545,23 @@ const App = {
 
   // ---- round control
   rules() { return MODES[this.mode]; },
-  startRound(mode) {                                    // a random board
+  startRound(mode, wait = false) {                      // a random board
     this.mode = mode; this.flash = null;
     this.resetRound();
     this.game.setRules(this.rules());
     this.game.restart();
     this.game.newBoard();
-    this.begin();
+    if (wait) this.ticket(); else this.begin();
+  },
+  ticket() {                                            // the board stays hidden until Begin
+    this.state = "ready";
+    Sounds.sizzle(false);
+    Sounds.play("click");
+  },
+  leaveTicket() {
+    const mode = this.mode;
+    this.showMenu();
+    if (mode !== "daily") this.openPage("modes");
   },
   // Today's board, once per day: after that this always leads back to the end screen.
   async startDaily() {
@@ -555,15 +582,14 @@ const App = {
       this.game.setBoard(board);
       const record = this.record(day);
       if (!record) {
-        this.player.days[day] = { words: [], posted: false };
-        this.savePlayer();
-        this.begin();
+        this.ticket();
       } else {
         this.game.found = [...record.words];
         this.game.log = [...record.words];
         this.game.score = total(record.words);
         this.state = "over";
         this.refreshScores(day);
+        this.loadCommon(day);
       }
     } catch (e) {
       console.warn(e);
@@ -572,6 +598,16 @@ const App = {
   },
   startSeconds() { return this.rules().seconds || R.START_SECONDS; },
   begin() {
+    if (this.mode === "daily") {                        // today's one try starts here
+      this.loadPlayer();
+      if (this.day !== centralToday() || this.record(this.day)) {
+        this.state = "menu"; this.page = "main";
+        this.startDaily();
+        return;
+      }
+      this.player.days[this.day] = { words: [], posted: false };
+      this.savePlayer();
+    }
     this.deadline = this.now() + this.startSeconds();
     this.state = "playing";
     Sounds.play("click");
@@ -625,35 +661,96 @@ const App = {
       { day, player: this.player.id, name: this.player.name, words: record.words });
     else this.askServer(day, this.scoresPath(day));
   },
-  showScores() {                                        // the leaderboard page on the menu
-    this.resetRound();
+  // The words people found most that day. Yours are counted once, whether or not you post a score.
+  async loadCommon(day) {
+    const record = this.record(day), send = record && !record.counted;
+    const common = this.common = { day, found: FETCHING };
+    try {
+      const reply = await fetch(send ? "api/found" : `api/found?day=${day}`, send ? {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ day, player: this.player.id, words: record.words }) } : undefined);
+      const found = await reply.json();
+      if (!reply.ok) { common.found = found.error || "Could not reach the word counts."; return; }
+      if (send && this.player.days[day]) { this.player.days[day].counted = true; this.savePlayer(); }
+      common.found = found;
+    } catch (e) { common.found = "The word counts are not available right now."; }
+  },
+  // ---- Line Cook's all-time board. Only your latest game waits to be added.
+  keepLineRun() {
+    const g = this.game;
+    if (!g.score) { this.player.line = null; this.savePlayer(); return; }
+    this.player.line = { rounds: [...g.rounds, g.round()], posted: false,
+      score: g.score, griddles: g.plates, words: g.log.length };
+    this.savePlayer();
+    if (this.player.name) this.refreshLine();
+  },
+  async refreshLine() {
+    const run = this.player.line, send = run && !run.posted && this.player.name;
+    this.lineScores = FETCHING;
+    try {
+      const reply = await fetch(send ? "api/line" : `api/line?name=${encodeURIComponent(this.player.name)}`,
+        send ? { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ player: this.player.id, name: this.player.name, rounds: run.rounds }) } : undefined);
+      const found = await reply.json();
+      if (!reply.ok) {
+        if (reply.status === 422) { this.player.name = ""; this.savePlayer(); }
+        this.lineScores = found.error || "Could not reach the leaderboard.";
+        return;
+      }
+      if (send) { run.posted = true; this.savePlayer(); }
+      this.lineScores = found;
+    } catch (e) { this.lineScores = "The leaderboard is not available right now."; }
+  },
+  addLine() { if (this.askName()) this.refreshLine(); },
+  // the bulletin board; day and fromEnd are given when coming from an end screen
+  showScores(day = centralToday(), fromEnd = false, tab = "daily") {
+    if (!fromEnd) this.resetRound();      // from an end screen, the finished game is kept
+    this.peek = false;
+    this.sharing = null; this.fromEnd = fromEnd; this.tab = tab; this.grab = null;
+    this.scroll = { daily: 0, line: 0 };
     this.state = "menu"; this.page = "scores"; this.flash = null;
     Sounds.sizzle(false);
     Sounds.play("click");
-    this.scoreDay = centralToday();
+    this.scoreDay = day;
     this.refreshScores(this.scoreDay);
+    this.refreshLine();
+  },
+  leaveScores() {                                       // back to where you came from
+    if (!this.fromEnd) { this.showMenu(); return; }
+    this.state = "over"; this.page = "main"; this.flash = null;
+    Sounds.play("click");
+  },
+  scrollBy(key, by, most) { this.scroll[key] = Math.max(0, Math.min(most, this.scroll[key] + by)); },
+  onWheel(x, y, by) {
+    this.mouse = [x, y];
+    if (this.state !== "menu" || this.page !== "scores") return;
+    for (const s of this.scrollers)
+      if (this.hover(...s.box)) this.scrollBy(s.key, by, s.most);
   },
   // Adds your score without leaving the screen you are on.
-  addScore(day) {
+  askName() {
     if (!this.player.name) {
       const typed = window.prompt("Your name for the leaderboard (2 to 12 letters or numbers)", "");
-      if (typed === null) return;
+      if (typed === null) return false;
       const name = typed.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 12);
-      if (name.length < 2) { this.flash = ["Use at least 2 letters", this.now() + 2.5]; return; }
+      if (name.length < 2) { this.flash = ["Use at least 2 letters", this.now() + 2.5]; return false; }
       this.player.name = name;
       this.savePlayer();
     }
-    this.refreshScores(day);
+    return true;
   },
+  addScore(day) { if (this.askName()) this.refreshScores(day); },
   // ---- the share window: a picture of the day's results, and the ways to send it
   openShare() {
-    const words = this.record(this.day).words;
-    this.sharing = { day: this.day, words, at: this.now(), said: null, gif: null, png: null };
+    const line = this.mode === "line" && { griddles: this.game.plates, points: this.game.score };
+    const words = line ? [...this.game.log] : this.record(this.day).words;
+    this.sharing = { day: line ? null : this.day, line, words, at: this.now(), said: null, gif: null, png: null };
     Sounds.play("click");
     this.preparePictures(this.sharing);
   },
   // Gets the newest standing for the card first, but never waits long for it.
   async preparePictures(share) {
+    if (share.line) { await this.makePictures(share); return; }
     try {
       const wait = window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(2500) } : {};
       const reply = await fetch(this.scoresPath(share.day), wait);
@@ -681,7 +778,8 @@ const App = {
         paint(SHARE_TIME * n / frames);
         gif.add(page, n < frames ? Math.round(SHARE_TIME * 100 / frames) : 400);
       }
-      share.gif = new File([gif.finish()], `griddle-${dayNumber(share.day)}.gif`, { type: "image/gif" });
+      share.gif = new File([gif.finish()], `griddle-${share.line ? "line-cook" : dayNumber(share.day)}.gif`,
+        { type: "image/gif" });
     } catch (e) { console.warn(e); share.failed = true; }
   },
   paintOn(page, scale, draw) {
@@ -692,15 +790,24 @@ const App = {
   },
   canSend() { return !!navigator.share && matchMedia("(pointer: coarse)").matches; },
   async send() {                                        // the phone's own share sheet
-    const { day, words, gif } = this.sharing, files = gif ? [gif] : [];
+    const { gif } = this.sharing, files = gif ? [gif] : [];
     const withPicture = !!gif && !!navigator.canShare && navigator.canShare({ files });
-    const text = shareText(day, words, link(), !withPicture, this.sharing.top);
+    const text = this.shareWords(!withPicture);
     try { await navigator.share(withPicture ? { files, text } : { text }); }
     catch (e) { if (e.name !== "AbortError") this.copyText(); }
   },
+  shareWords(bars) {
+    const { day, line, words, top } = this.sharing;
+    if (!line) return shareText(day, words, link(), bars, top);
+    const { griddles, points } = line;
+    return ["Griddle Line Cook",
+      `${griddles} griddle${griddles === 1 ? "" : "s"}, ${countWords(words.length)}, ${points} points`,
+      ...(bars && griddles ? ["\u{1F95E}".repeat(Math.min(20, griddles))] : []),
+      `Beat my stack: ${link()}`].join("\n");
+  },
   say(message) { if (this.sharing) this.sharing.said = [message, this.now() + 2.5]; },
   async copyText() {
-    const text = shareText(this.sharing.day, this.sharing.words, link(), true, this.sharing.top);
+    const text = this.shareWords(true);
     try {
       await navigator.clipboard.writeText(text);
       this.say("Copied!");
@@ -784,7 +891,9 @@ const App = {
       this.game.plates++;
       this.game.stack = 0;
       this.queued = this.game.stackSize - this.shown;
-      this.slide = { from: now + SLIDE_WAIT, left: this.deadline - now, burn: oldBurn, board: null };
+      const extra = this.rules().plateBonus;
+      this.slide = { from: now + SLIDE_WAIT, left: this.deadline - now + extra, burn: oldBurn, board: null };
+      this.bonusAt = now; this.bonusSeconds = extra;
     } else if (filled) {
       const bonus = this.rules().bonus * filled;
       this.deadline += bonus;
@@ -817,6 +926,7 @@ const App = {
       if (!slide.board && now >= slide.from) {           // out with the old pan, in with the new
         slide.board = this.game.board;
         this.flips.clear(); this.smoke = []; this.note = null;
+        this.game.rounds.push(this.game.round());
         this.game.newBoard();
         Sounds.play("flip");
       }
@@ -839,7 +949,8 @@ const App = {
       Object.assign(this, { state: "over", path: [], typed: "", dragging: false, timeoutAt: null });
       Sounds.sizzle(false);
       Sounds.play("over");
-      if (this.mode === "daily") this.refreshScores(this.day);
+      if (this.mode === "daily") { this.refreshScores(this.day); this.loadCommon(this.day); }
+      if (this.mode === "line") this.keepLineRun();
     }
   },
 
@@ -879,6 +990,11 @@ const App = {
         return;
       }
     }
+    if (this.state === "menu" && this.page === "scores") {   // drag a list to scroll it
+      const s = this.scrollers.find(s => this.hover(...s.box));
+      if (s) this.grab = { ...s, from: y, start: this.scroll[s.key] };
+      return;
+    }
     if (!this.canPlay()) return;
     const i = this.cellAt(x, y);
     if (i !== null) {
@@ -899,6 +1015,7 @@ const App = {
       this.saveSettings();
       Sounds.play("word");                              // hear the new level
     }
+    this.grab = null;
     if (this.pending) {
       const [[bx, by, bw, bh], action] = this.pending;
       this.pending = null;
@@ -914,7 +1031,11 @@ const App = {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const enter = event.key === "Enter", escape = event.key === "Escape";
     if (enter || event.key === "Backspace") event.preventDefault();
-    if (this.state === "menu") {
+    if (this.state === "ready") {
+      if (enter) this.begin(); else if (escape) this.leaveTicket();
+    } else if (this.state === "menu" && this.page === "scores") {
+      if (escape) this.leaveScores();
+    } else if (this.state === "menu") {
       if (this.page === "settings" && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
         this.setVolume(this.settings.volume + (event.key === "ArrowRight" ? 5 : -5));
         this.saveSettings();
@@ -1003,8 +1124,10 @@ const App = {
 
   // ---- screens
   draw() {
-    this.buttons = []; this.wordSpots = []; this.slider = null;
+    this.buttons = []; this.wordSpots = []; this.slider = null; this.scrollers = [];
+    if (this.state === "ready") { this.drawTicket(); return; }
     if (this.state === "menu") {
+      if (this.page === "scores") { this.drawBoard(); return; }
       if (this.page === "modes") { this.drawModes(); return; }
       this.drawScene();
       this.drawCard();
@@ -1072,8 +1195,7 @@ const App = {
   drawCard() {
     const [x, y, w, h] = CARD, top = 700 * this.art.title.height / this.art.title.width + 26;
     const zoom = tall ? Math.min(1.45, (H - top - 22) / h, (W - 60) / w) : 1;
-    const page = { main: this.pageMain, rules: this.pageRules, scores: this.pageScores,
-      settings: this.pageSettings }[this.page];
+    const page = { main: this.pageMain, rules: this.pageRules, settings: this.pageSettings }[this.page];
     const draw = () => {
       picture(this.art.card, x - 10, y - 10);
       page.call(this, x + 66, y, w - 132, h);
@@ -1101,7 +1223,7 @@ const App = {
     const items = [["DAILY", this.record() ? "See today's result" : `${prettyDay(centralToday())} - one try`,
       () => this.startDaily()],
       ["ADDITIONAL\nGAME MODES", "More ways to play", () => this.openPage("modes"), 27],
-      ["LEADERBOARD", "Today's leaders", () => this.showScores(), 34],
+      ["LEADERBOARD", "See the leaders", () => this.showScores(), 34],
       ["RULES", "How to play", () => this.openPage("rules")],
       ["SETTINGS", 'The "Kitchen"', () => this.openPage("settings")]];
     items.forEach(([name, blurb, action, size = 36], n) => {
@@ -1124,7 +1246,7 @@ const App = {
     const list = (x, y, w, h, gap, size, small) => items.forEach(([name, blurb, mode], n) => {
       const top = y + n * (h + gap), wide = n < 2 ? w : w * 0.72;      // room for the fork and spoon
       const box = [x, top, wide, h], lit = this.hover(...box);
-      this.buttons.push([this.place(...box), () => this.startRound(mode)]);
+      this.buttons.push([this.place(...box), () => this.startRound(mode, true)]);
       if (lit) this.panel(...box, [250, 228, 176], [228, 196, 132], 12);
       ctx.font = `${size}px GriddleScript, Poppins, sans-serif`;
       ctx.fillStyle = ctx.strokeStyle = css(this.ink(lit ? DEEP_RED : RED));
@@ -1143,33 +1265,6 @@ const App = {
       list(462, 244, 516, 132, 8, 66, 23);
       this.button(482, 676, 140, 48, "Back", () => this.openPage("main"), TEAL);
     }
-  },
-  pageScores(x, y, w, h) {
-    this.text("LEADERBOARD", x + w / 2, y + 70, 36, RED, "center");
-    this.text(prettyDay(this.scoreDay), x + w / 2, y + 108, 20, BROWN, "center", false);
-    this.ruleLine(x + 8, y + 132, w - 16);
-    const found = this.scores;
-    if (found && typeof found === "object") {
-      found.top.slice(0, 10).forEach((row, n) => {
-        const line = y + 166 + n * 38;
-        this.text(`${n + 1}. ${row.name}`, x, line, 21, row.you ? DEEP_RED : ESPRESSO, "left", row.you,
-          null, w - 66);
-        this.text(String(row.score), x + w, line, 21, DEEP_RED, "right");
-      });
-      if (!found.top.length) this.text("No scores yet today.", x + w / 2, y + 200, 21, ESPRESSO, "center", false);
-      const top = this.topPercent(this.scoreDay);
-      if (found.you || top)
-        this.text(found.you ? `You: #${found.you.rank} of ${found.total}${top && " \u00b7 " + top}`
-          : `Your score: ${top} today`, x + w / 2, y + 565, 22, DEEP_TEAL, "center", true, null, w);
-    } else {
-      this.wrap(String(found), 21, w).forEach((row, n) =>
-        this.text(row, x + w / 2, y + 210 + n * 32, 21, ESPRESSO, "center", false));
-    }
-    const record = this.record(this.scoreDay);
-    if (record && !record.posted) {
-      this.button(x, y + h - 92, 130, 46, "Post mine", () => this.addScore(this.scoreDay), TEAL, true);
-      this.button(x + w - 130, y + h - 92, 130, 46, "Back", () => this.openPage("main"));
-    } else this.button(x + w / 2 - 70, y + h - 92, 140, 46, "Back", () => this.openPage("main"));
   },
   pageRules(x, y, w, h) {
     this.text("RULES", x + w / 2, y + 78, 46, RED, "center");
@@ -1223,6 +1318,197 @@ const App = {
     ctx.fill();
   },
 
+  // ---- the order ticket, before any game
+  drawTicket() {
+    const art = this.art, [px, py] = this.panSpot(), daily = this.mode === "daily";
+    const { name, plates, stack, bonus, swaps, plateBonus } = this.rules();
+    const back = tall ? art.tall : art.bare;
+    if (tall) rect(this.dark ? [71, 91, 95] : MINT, 0, 0, W, H);
+    if (back && art.pan) {                              // an empty pan: the board stays hidden
+      picture(back, tall ? W / 2 - TALL_ART / 2 : 0, 0);
+      picture(art.pan, px - 360, py - 360);
+    }
+    rect(ESPRESSO, 0, 0, W, H, 110);
+    const lines = plates ? [`${this.startSeconds()} seconds on the clock`,
+      `${stack * R.PANCAKE_POINTS} points finishes a griddle`, `Each griddle adds ${plateBonus} seconds`]
+      : [`${this.startSeconds()} seconds on the clock`, `A stack of ${stack} adds ${bonus} seconds`,
+        swaps ? "Every word brings a new letter" : daily ? "One try a day" : "Play as often as you like"];
+    const w = 500, h = 520;
+    const draw = () => {
+      const x = px - w / 2, y = py - h / 2 - 16;
+      this.paperSlip(x, y, w, h);
+      round(this.ink([186, 188, 186]), px - 90, y - 26, 180, 46, 10);
+      ctx.fillStyle = css([136, 138, 138]);
+      ctx.beginPath(); ctx.arc(px, y - 4, 9, 0, Math.PI * 2); ctx.fill();
+      this.text("ORDER UP", px, y + 80, 24, DEEP_TEAL, "center");
+      this.text(daily ? `Daily - ${prettyDay(this.day)}` : name, px, y + 136, 54, RED, "center", true, null, w - 40);
+      this.ruleLine(x + 40, y + 182, w - 80);
+      lines.forEach((line, n) => this.text(line, px, y + 228 + n * 46, 24, ESPRESSO, "center", false, null, w - 40));
+      this.button(px - 150, y + 370, 300, 84, "BEGIN", () => this.begin(), RED, false, 40);
+      const box = [px - 110, y + 466, 220, 40];
+      this.buttons.push([this.place(...box), () => this.leaveTicket()]);
+      this.text("Back to menu", px, y + 486, 20, this.hover(...box) ? RED : BROWN, "center", false);
+    };
+    if (tall) this.at(px * (1 - 1.25), py * (1 - 1.25), 1.25, draw); else draw();
+  },
+
+  // ---- the bulletin board
+  drawBoard() {
+    const dark = this.dark;                             // drawn by day, then turned down at night
+    this.dark = false;
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const circle = (x, y, r, c, a = 1) => {
+      ctx.fillStyle = css(c, a); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    };
+    const shadow = on => {
+      ctx.shadowColor = on ? "rgba(40,20,10,.4)" : "transparent";
+      ctx.shadowBlur = on ? 14 * this.scale : 0; ctx.shadowOffsetY = on ? 8 * this.scale : 0;
+    };
+    const sheet = (color, x, y, w, h) => { shadow(true); rect(color, x, y, w, h); shadow(false); };
+    const pin = (x, y, c = RED) => {
+      shadow(true); circle(x, y, 12, mix(c, ESPRESSO, 0.25)); shadow(false);
+      circle(x - 1, y - 1, 9, c); circle(x - 4, y - 4, 3, WHITE, 0.6);
+    };
+    const note = (cx, cy, w, h, turn, color, lines, size) => {
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(turn);
+      sheet(color, -w / 2, -h / 2, w, h);
+      rect(WHITE, -34, -h / 2 - 10, 68, 22, 120);
+      lines.forEach((line, i) => this.text(line, 0, -(lines.length - 1) * size * 0.65 + i * size * 1.3, size,
+        ESPRESSO, "center", i === 0, null, w - 16));
+      ctx.restore();
+    };
+    const stripes = (x, y, n) => { for (let k = 0; k < n; k++) rect(k % 2 ? [214, 88, 78] : CREAM, x + k * 20, y, 20, 14); };
+    // the cork
+    rect([86, 60, 46], 0, 0, W, H);
+    const edge = tall ? 26 : 36, cw = W - edge * 2, ch = H - edge * 2;
+    round([110, 70, 44], edge - 22, edge - 22, cw + 44, ch + 44, 14);
+    round([156, 104, 66], edge - 14, edge - 14, cw + 28, ch + 28, 10);
+    if (!this.cork || this.cork.width !== cw || this.cork.height !== ch) {     // speckled once, then reused
+      this.cork = document.createElement("canvas");
+      this.cork.width = cw; this.cork.height = ch;
+      const g = this.cork.getContext("2d");
+      g.fillStyle = css([196, 150, 100]); g.fillRect(0, 0, cw, ch);
+      for (let i = 0; i < cw * ch / 160; i++) {
+        g.fillStyle = css([[170, 122, 76], [218, 176, 126], [146, 100, 62], [206, 164, 112]][i % 4], 0.7);
+        g.beginPath(); g.arc(3 + rnd() * (cw - 6), 3 + rnd() * (ch - 6), 1 + rnd() * 2.4, 0, Math.PI * 2); g.fill();
+      }
+    }
+    ctx.drawImage(this.cork, edge, edge);
+
+    const daily = { key: "daily", title: "DAILY", sub: prettyDay(this.scoreDay), color: RED, found: this.scores,
+      none: "No scores yet today." };
+    const line = { key: "line", title: "LINE COOK", sub: "All time", color: TEAL, found: this.lineScores,
+      none: "No scores yet." };
+    const kitchen = { key: "kitchen", title: "KITCHEN MASTER", sub: "Coming soon", color: DEEP_TEAL };
+    const record = this.record(this.scoreDay), run = this.player.line;
+    // under each list: the button for a score that is waiting, or where you stand
+    const foot = (list, x, y, w, h, size, idle) => {
+      const waiting = list.key === "daily" ? record && !record.posted && record.words.length : list.key === "line" && run && !run.posted;
+      if (waiting && list.found !== FETCHING)
+        this.button(x, y, w, h, "Add my score",
+          () => list.key === "daily" ? this.addScore(this.scoreDay) : this.addLine(), list.color, true, size);
+      else {
+        const you = typeof list.found === "object" && list.found && list.found.you;
+        this.text(you ? `You: #${you.rank} of ${list.found.total}` : idle, x + w / 2, y + h / 2,
+          you ? size : size - 4, you ? DEEP_TEAL : BROWN, "center", !!you);
+      }
+    };
+    // ten rows showing; the rest of the top 100 scrolls into view
+    const rows = (list, x, y, w, step, size) => {
+      const tallness = step * 10, found = list.found;
+      if (list.key === "kitchen") {
+        for (let i = 0; i < 10; i++) rect([224, 208, 186], x + 6, y + (i + 1) * step - 1, w - 12, 2);
+        this.panel(x + w / 2 - 100, y + step * 4, 200, 60, BUTTER, null, 10);
+        this.text("Coming soon", x + w / 2, y + step * 4 + 30, 24, DEEP_RED, "center");
+        return;
+      }
+      if (!found || typeof found !== "object" || !found.top.length) {
+        const said = typeof found === "object" && found ? list.none : found || FETCHING;
+        this.wrap(String(said), size, w - 30).forEach((row, n) =>
+          this.text(row, x + w / 2, y + 40 + n * 32, size, BROWN, "center", false));
+        return;
+      }
+      const top = found.top.slice(0, 100), most = Math.max(0, top.length * step - tallness);
+      const at = this.scroll[list.key] = Math.min(this.scroll[list.key], most);
+      this.scrollers.push({ key: list.key, most, box: [x, y, w, tallness] });
+      ctx.save();
+      ctx.beginPath(); ctx.rect(x, y, w, tallness); ctx.clip();
+      top.forEach((row, i) => {
+        const mid = y + step * (i + 0.5) - at;
+        if (mid < y - step || mid > y + tallness + step) return;
+        if (i % 2) rect([241, 230, 208], x + 2, mid - step / 2, w - 18, step);
+        if (i < 3) circle(x + 22, mid, 14, [[240, 190, 70], [190, 192, 196], [204, 136, 84]][i]);
+        this.text(String(i + 1), x + 22, mid, i > 98 ? 12 : size - 5, ESPRESSO, "center");
+        const grid = row.griddles !== undefined;
+        this.text(row.name, x + 46, mid, size, row.you ? DEEP_RED : ESPRESSO, "left", row.you,
+          null, w - (grid ? w > 400 ? 220 : 192 : 130));
+        if (grid) this.text(`${row.griddles} gr.`, x + w - 92, mid, size - 6, BROWN, "right", false);
+        this.text(String(row.score), x + w - 24, mid, size, list.color, "right", true, null, 64);
+      });
+      ctx.restore();
+      if (most) {
+        const bar = Math.max(30, (tallness - 8) * tallness / (top.length * step));
+        round([224, 208, 186], x + w - 10, y + 4, 8, tallness - 8, 4);
+        round(mix(list.color, PAPER, 0.15), x + w - 10, y + 4 + (tallness - 8 - bar) * at / most, 8, bar, 4);
+      }
+    };
+    const heading = (list, x, y, w) => {
+      this.panel(x, y, w, 60, list.color, mix(list.color, ESPRESSO, 0.4), 9);
+      this.text(list.title, x + w / 2, y + 22, 24, PAPER, "center", true, null, w - 20);
+      this.text(list.sub, x + w / 2, y + 46, 14, PAPER, "center", false);
+    };
+    const flash = (x, y) => {
+      if (this.flash && this.now() < this.flash[1]) this.text(this.flash[0], x, y, 20, DEEP_RED, "center", true, PAPER);
+    };
+
+    if (!tall) {                                        // three guest checks, side by side
+      sheet(CREAM, 160, 55, 1120, 700);
+      stripes(160, 55, 56); stripes(160, 741, 56);
+      this.text("TOP OF THE STACK", 720, 108, 38, RED, "center");
+      [daily, line, kitchen].forEach((list, i) => {
+        const cx = 360 + i * 360, x = cx - 155;
+        sheet([240, 240, 218], cx - 165, 146, 330, 580);
+        heading(list, x, 156, 310);
+        rows(list, x, 230, 310, 44, 21);
+        foot(list, cx - 90, 678, 180, 40, 18, "Guest check");
+        pin(cx, 144, [RED, TEAL, [230, 170, 60]][i]);
+      });
+      note(106, 130, 118, 112, -0.1, BUTTER, ["Top 100", "scroll", "down!"], 19);
+      note(1336, 660, 118, 112, 0.09, BLUSH, ["Tip the", "cook"], 20);
+      note(1336, 136, 112, 100, 0.07, MINT, ["Pie @", "3pm"], 20);
+      flash(720, 770);
+      this.button(48, 708, 130, 52, "\u2039 Back", () => this.leaveScores(), TEAL, false, 22);
+    } else {                                            // a phone: one list at a time, with tabs
+      const h = Math.min(H - 270, 1040), top = 150;
+      sheet(PAPER, 60, top, W - 120, h);
+      for (let n = 0; n < (W - 120) / 20 - 1; n++) rect(n % 2 ? [214, 88, 78] : CREAM, 70 + n * 20, top + 12, 20, 12);
+      ctx.font = "78px GriddleScript, Poppins, sans-serif";
+      ctx.textAlign = "center"; ctx.fillStyle = css(RED);
+      ctx.fillText("Leaderboard", W / 2, top + 106);
+      ctx.textAlign = "left";
+      const tw = (W - 180) / 3;
+      [["daily", "Daily"], ["line", "Line Cook"], ["kitchen", "Kitchen"]].forEach(([key, name], i) =>
+        this.button(80 + i * (tw + 10), top + 136, tw, 70, name, () => { this.tab = key; Sounds.play("click"); },
+          this.tab === key ? { daily: RED, line: TEAL, kitchen: DEEP_TEAL }[key] : [180, 160, 132], false, 26));
+      const list = { daily, line, kitchen }[this.tab], step = Math.min(70, (h - 340) / 10);
+      this.text(list.sub, W / 2, top + 230, 22, BROWN, "center", false);
+      rows(list, 86, top + 250, W - 172, step, Math.min(30, Math.round(step * 0.55)));
+      foot(list, W / 2 - 160, top + h - 82, 320, 68, 28, "");
+      pin(76, top - 4); pin(W - 76, top - 4, TEAL);
+      note(150, 86, 190, 88, -0.08, BUTTER, ["Order up!", prettyDay(this.scoreDay)], 22);
+      note(W - 160, 82, 190, 84, 0.07, MINT, ["Top 100", "scroll down"], 22);
+      flash(W / 2, top + h + 22);
+      this.button(W / 2 - 120, H - 96, 240, 66, "\u2039 Back", () => this.leaveScores(), TEAL, false, 28);
+    }
+    this.dark = dark;
+    if (dark) {
+      ctx.globalCompositeOperation = "multiply";
+      rect([140, 136, 150], 0, 0, W, H);
+      ctx.globalCompositeOperation = "source-over";
+    }
+  },
+
   // ---- playing: the pan
   drawStove() {
     const now = this.now(), art = this.art, loose = tall || this.rules().plates;
@@ -1264,7 +1550,7 @@ const App = {
     const now = this.now(), art = this.art, wide = PAN_R / zoom, size = this.game.size;
     picture(art.glow, PAN_X - wide, PAN_Y - wide, 70 + burn * 14 + 8 * Math.sin(now * 1.6), wide * 2, wide * 2);
     const path = this.dragging ? this.path : this.peek ? this.traced() : [];
-    const airborne = [], half = art.cake00.width / 2;
+    const airborne = [], half = wideOf(art.cake00) / 2;
     for (let i = 0; i < size * size; i++) {
       const [x, y] = center(i);
       const beat = (now * 0.5 + i * 0.37) % 1;
@@ -1279,7 +1565,7 @@ const App = {
       const look = (i * 7 + Math.floor(i / 4)) % 4;
       if (path.includes(i)) {
         const lit = art[`lit${look}${shownBurn}`];
-        picture(lit, x - lit.width / 2, y - lit.height / 2);
+        picture(lit, x - wideOf(lit) / 2, y - highOf(lit) / 2);
       } else picture(art[`cake${look}${shownBurn}`], x - half, y - half);
     }
     for (let n = 1; n < path.length; n++) {            // syrup between the pancakes
@@ -1377,8 +1663,8 @@ const App = {
     const [x, y, w] = ORDER, h = ORDER[3] - (R.STACK_SIZE - size) * 29;    // shorter for a small stack
     this.panel(x, y, w, h, PAPER, null, 12);
     this.text(plates ? "NEXT GRIDDLE" : "SHORT STACK", x + w / 2, y + 34, 24, DEEP_TEAL, "center");
-    this.text(plates ? `Every ${size * R.PANCAKE_POINTS} points` : `${size} pancakes = +${bonus} sec`,
-      x + w / 2, y + 64, 18, BROWN, "center", false);
+    this.text(plates ? `${size * R.PANCAKE_POINTS} points = +${this.rules().plateBonus} sec`
+      : `${size} pancakes = +${bonus} sec`, x + w / 2, y + 64, 18, BROWN, "center", false);
     this.drawPlate(now, x + w / 2, y + h - 74, size);
     this.text(`${this.shown} / ${size}`, x + w / 2, y + h - 30, 26, ESPRESSO, "center");
   },
@@ -1430,8 +1716,8 @@ const App = {
     this.at(W / 2 - PAN_X, 204, 1, () => this.drawBanner());
     this.panel(x + 208, 14, 300, 188, PAPER, null, 12);
     this.text(plates ? "NEXT GRIDDLE" : "SHORT STACK", x + 358, 40, 26, DEEP_TEAL, "center");
-    this.text(plates ? `Every ${size * R.PANCAKE_POINTS} points` : `${size} pancakes = +${bonus} sec`,
-      x + 358, 70, 22, BROWN, "center", false, null, 280);
+    this.text(plates ? `${size * R.PANCAKE_POINTS} points = +${this.rules().plateBonus} sec`
+      : `${size} pancakes = +${bonus} sec`, x + 358, 70, 22, BROWN, "center", false, null, 280);
     this.at(x + 314, 178, 0.47, () => this.drawPlate(now, 0, 0, size));
     this.text(`${this.shown} / ${size}`, x + 446, 140, 38, ESPRESSO, "center");
     this.panel(x + 524, 14, 168, 100, PAPER, null, 12);
@@ -1673,10 +1959,16 @@ const App = {
     return `${this.game.score} points${top && " \u00b7 " + top}`;
   },
   endButtons() {                                        // the daily can only be played once
-    return this.mode === "daily"
-      ? [["Share", () => this.openShare(), RED], ["Menu", () => this.showMenu(), TEAL]]
-      : [["Play Again", () => Ads.between("play-again", () => this.startRound(this.mode)), RED],
-        ["Main Menu", () => Ads.between("main-menu", () => this.showMenu()), TEAL]];
+    if (this.mode === "daily")
+      return [["Share", () => this.openShare(), RED], ["Menu", () => this.showMenu(), TEAL]];
+    const again = [["Play Again", () => Ads.between("play-again", () => this.startRound(this.mode)), RED],
+      ["Main Menu", () => Ads.between("main-menu", () => this.showMenu()), TEAL]];
+    return this.mode === "line" ? [["Share", () => this.openShare(), BROWN], ...again] : again;
+  },
+  lineButton(x, y, w, h, size) {                        // Line Cook's way to the leaderboard
+    const run = this.player.line;
+    this.button(x, y, w, h, run && !run.posted ? "Add my score" : "See leaderboard",
+      () => this.showScores(centralToday(), true, "line"), TEAL, true, size);
   },
   // The daily end screen is wider, with the leaderboard beside your words.
   drawReceipt() {
@@ -1688,22 +1980,24 @@ const App = {
     this.text(title, mid, y + 66, 50, RED, "center");
     this.text(this.scoreLine(), mid, y + 122, 34, ESPRESSO, "center");
     this.text(tally, mid, y + 158, 21, BROWN, "center", false);
-    const wide = 355;
-    this.wordColumn(x + 40, y + 186, wide, "Your best", best.slice(0, 11), TEAL, 34, 22);
-    this.wordColumn(x + (daily ? 422 : 425), y + 186, wide, missedTitle, missed.slice(0, 11), RED, 34, 22);
+    const wide = 355, line = this.mode === "line", most = line ? 9 : 11;
+    this.wordColumn(x + 40, y + 186, wide, "Your best", best.slice(0, most), TEAL, 34, 22);
+    this.wordColumn(x + (daily ? 422 : 425), y + 186, wide, missedTitle, missed.slice(0, most), RED, 34, 22);
+    if (line) this.lineButton(mid - 150, y + h - 144, 300, 48);
     if (this.flash && this.now() < this.flash[1])
       this.text(this.flash[0], mid, y + h - 101, 21, DEEP_TEAL, "center");
-    if (daily) {
-      this.drawLeaders(x + 805, y + 186, wide, this.record(this.day));
-    }
+    if (daily) this.drawCommon(x + 805, y + 186, wide, this.record(this.day));
     this.button(x + w - 200, y + 46, 160, 40, "See the board", () => this.lookAtBoard(true), BROWN, false, 17);
-    this.endButtons().forEach(([label, action, color], n) =>
-      this.button(mid - 234 + n * 246, y + h - 78, 222, 54, label, action, color));
+    const ends = this.endButtons();
+    ends.forEach(([label, action, color], n) =>
+      this.button(mid - (ends.length * 246 - 24) / 2 + n * 246, y + h - 78, 222, 54, label, action, color,
+        label === "Share"));
   },
   // the same, stacked for an upright phone
   drawTallReceipt() {
     const g = this.game, daily = this.mode === "daily", { title, tally, best, missed, missedTitle } = this.results();
-    const w = Math.min(W - 28, 760), step = 38, fixed = daily ? 842 : 376;
+    const line = this.mode === "line";
+    const w = Math.min(W - 28, 760), step = 38, fixed = daily ? 842 : line ? 476 : 376;
     const rows = Math.max(4, Math.min(11, Math.floor((H - 28 - fixed) / step)));
     const h = fixed + rows * step, x = (W - w) / 2, y = Math.max(8, (H - h) / 2), wide = (w - 52) / 2;
     rect(ESPRESSO, 0, 0, W, H, 120);
@@ -1715,11 +2009,14 @@ const App = {
     this.wordColumn(x + 32 + wide, y + 198, wide, missedTitle, missed.slice(0, rows), RED, step, 25);
     if (daily) {
       this.at(x + 20, y + 264 + rows * step, 1.08, () =>
-        this.drawLeaders(0, 0, (w - 40) / 1.08, this.record(this.day)));
+        this.drawCommon(0, 0, (w - 40) / 1.08, this.record(this.day)));
     }
+    if (line) this.lineButton(x + 40, y + h - 200, w - 80, 72, 28);
     this.button(x + w - 216, y + 40, 196, 60, "See the board", () => this.lookAtBoard(true), BROWN, false, 23);
-    this.endButtons().forEach(([label, action, color], n) =>
-      this.button(W / 2 - 264 + n * 274, y + h - 98, 254, 78, label, action, color, false, 28));
+    const ends = this.endButtons(), bw = ends.length > 2 ? Math.floor((w - 80) / 3) : 254;
+    ends.forEach(([label, action, color], n) =>
+      this.button(W / 2 - (ends.length * (bw + 20) - 20) / 2 + n * (bw + 20), y + h - 98, bw, 78,
+        label, action, color, label === "Share", 28));
     if (this.flash && this.now() < this.flash[1])
       this.text(this.flash[0], W / 2, y + h - 114, 22, DEEP_TEAL, "center");
   },
@@ -1770,7 +2067,8 @@ const App = {
   },
   // The picture friends receive, t seconds into its little animation: a spilled mug for each
   // word size, and coffee running out to the right, further the more words there were.
-  drawShareCard({ day, words, top: standing }, t) {
+  drawShareCard({ day, line, words, top: standing }, t) {
+    if (line) { this.drawStackCard(line, words.length, t); return; }
     const { counts, longer } = wordSizes(words), title = this.art.title, mid = SHARE_W / 2;
     rect(this.paper(PAPER), 0, 0, SHARE_W, SHARE_H);
     for (let n = 0; n < SHARE_W / 20; n++) rect(this.paper(n % 2 ? [214, 88, 78] : CREAM), n * 20, 0, 20, 12);
@@ -1800,6 +2098,60 @@ const App = {
       mid, top, 28, RED, "center", true, null, SHARE_W - 40);
     this.text(`Play today's Griddle: ${link().replace(/^https?:\/\/|\/$/g, "")}`, mid, longer.length ? 625 : 608, 18,
       DEEP_TEAL, "center", true, null, SHARE_W - 40);
+  },
+  // Line Cook's picture: a pancake falls onto the plate for every griddle, then the flag goes in.
+  drawStackCard({ griddles: n, points: score }, words, t) {
+    const art = this.art, title = art.title, mid = 205, base = 590, size = 1.4;
+    rect(this.paper(MINT), 0, 0, SHARE_W, SHARE_H);
+    for (let k = 0; k < SHARE_W / 20; k++) rect(this.paper(k % 2 ? [214, 88, 78] : CREAM), k * 20, 0, 20, 12);
+    picture(title, SHARE_W / 2 - 110, 16, 255, 220, 220 * title.height / title.width);
+    const wide = 184 * size, high = 38 * size, pitch = Math.min(29 * size, (300 - high) / Math.max(1, n - 1));
+    picture(art.plate, mid - 115 * size, base - 20 * size, 255, 230 * size, 50 * size);
+    const drop = 0.45, gap = n > 1 ? Math.min(0.2, 1.15 / (n - 1)) : 0;
+    let top = base;
+    for (let k = 0; k < n; k++) {
+      const f = Math.max(0, Math.min(1, (t - 0.1 - k * gap) / drop));
+      const x = mid - wide / 2 + ((k * 7 % 5) - 2) * 3 * size, y = base - 30 * size - k * pitch;
+      top = y;
+      if (!f) continue;
+      const up = (1 - f * f) * (y - 110), side = k % 2 ? 1 : -1;
+      ctx.save();
+      ctx.translate(x + wide / 2 + side * 20 * (1 - f), y - up + high / 2);
+      ctx.rotate(side * 0.14 * (1 - f));
+      picture(art["side" + k % 3], -wide / 2, -high / 2, 255, wide, high);
+      ctx.restore();
+    }
+    const done = Math.max(0, Math.min(1, (t - 0.1 - Math.max(0, n - 1) * gap - (n ? drop : 0)) / 0.25));
+    if (done) {
+      const syrup = [150, 70, 22], at = n ? top : base - 10, drip = (1 - done) * 40;
+      if (n) {
+        ctx.fillStyle = css(syrup);
+        ctx.beginPath();
+        ctx.ellipse(mid, at + 9, wide * 0.34, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        for (const [dx, long] of [[-0.3, 30], [-0.1, 16], [0.17, 44], [0.29, 20]])
+          round(syrup, mid + dx * wide - 6, at + 10, 12, Math.max(12, long * done), 6);
+      }
+      const flag = at - drip;
+      rect([196, 156, 98], mid - 3, flag - 78, 6, 88);
+      ctx.fillStyle = css(RED);
+      ctx.beginPath();
+      [[3, -80], [107, -80], [87, -52], [107, -24], [3, -24]].forEach(([px, py], i) =>
+        ctx[i ? "lineTo" : "moveTo"](mid + px, flag + py));
+      ctx.fill();
+      this.text(String(n), mid + 47, flag - 52, 40, PAPER, "center", true, null, 74);
+    }
+    this.panel(388, 190, 190, 300, [240, 240, 218], null, 8);
+    this.panel(388, 190, 190, 46, TEAL, DEEP_TEAL, 8);
+    this.text("LINE COOK", 483, 213, 20, PAPER, "center");
+    [[n === 1 ? "griddle" : "griddles", n], [words === 1 ? "word" : "words", words], ["points", score]]
+      .forEach(([name, value], i) => {
+        this.text(String(value), 483, 277 + i * 78, 40, i ? ESPRESSO : RED, "center");
+        this.text(name, 483, 310 + i * 78, 17, BROWN, "center", false);
+      });
+    this.panel(388, 510, 190, 70, PAPER, null, 10);
+    this.text("Beat my stack", 483, 532, 18, DEEP_RED, "center");
+    this.text(link().replace(/^https?:\/\/|\/$/g, ""), 483, 560, 18, DEEP_TEAL, "center", true, null, 172);
   },
   // Coffee spilled from x to x + run. It is thin and see-through: strong by the mug, amber
   // further out, with rippling banks, a front that runs in rounded drips, and drops ahead.
@@ -1870,27 +2222,26 @@ const App = {
     this.panel(x, y, w, 42, color, mix(color, ESPRESSO, 0.4), 8);
     this.text(title, x + w / 2, y + 21, 22, PAPER, "center");
   },
-  // the day's leaderboard, as a column of the end screen
-  drawLeaders(x, y, w, record) {
-    this.column(x, y, w, "Top scores", DEEP_TEAL);
-    const found = this.scores, mid = x + w / 2, waiting = !record.posted;
-    if (found && typeof found === "object") {
-      found.top.slice(0, waiting ? 9 : 10).forEach((row, n) => {
-        const line = y + 66 + n * 34;
-        this.text(`${n + 1}. ${row.name}`, x + 14, line, 22, row.you ? DEEP_RED : ESPRESSO, "left", row.you,
-          null, w - 100);
-        this.text(String(row.score), x + w - 14, line, 22, DEEP_TEAL, "right");
+  // the day's most found words, as a column of the end screen, and the way to the leaderboard
+  drawCommon(x, y, w, record) {
+    this.column(x, y, w, "Most found today", DEEP_TEAL);
+    const common = this.common && this.common.day === this.day ? this.common.found : FETCHING;
+    const mid = x + w / 2;
+    if (typeof common === "object") {
+      common.top.forEach(({ word, times }, n) => {
+        const line = y + 64 + n * 32;
+        this.text(`${n + 1}. ${word}`, x + 14, line, 22, record.words.includes(word) ? DEEP_TEAL : ESPRESSO,
+          "left", record.words.includes(word), null, w - 90);
+        this.text(`${times}\u00d7`, x + w - 14, line, 22, DEEP_TEAL, "right");
+        this.wordSpots.push([this.place(x, line - 16, w, 32), word]);
       });
-      if (!found.top.length) this.text("No scores yet today.", mid, y + 72, 22, BROWN, "center", false);
-      if (found.you)
-        this.text(`You: #${found.you.rank} of ${found.total}`, mid, y + 410, 22, DEEP_TEAL, "center");
+      if (!common.top.length) this.text("No words counted yet.", mid, y + 72, 22, BROWN, "center", false);
     } else {
-      this.wrap(String(found), 21, w - 40).forEach((row, n) =>
+      this.wrap(common === FETCHING ? "Counting the words..." : common, 21, w - 40).forEach((row, n) =>
         this.text(row, mid, y + 72 + n * 32, 21, BROWN, "center", false));
     }
-    if (waiting && found !== FETCHING)
-      this.button(x + 60, y + 378, w - 120, 46, this.player.name ? "Try again" : "Add my score",
-        () => this.addScore(this.day), TEAL, true);
+    this.button(x + 60, y + 390, w - 120, 46, record.posted ? "See leaderboard" : "Add my score",
+      () => this.showScores(this.day, true), TEAL, true);
   },
 };
 
@@ -1935,11 +2286,17 @@ function listen() {
     canvas.setPointerCapture(e.pointerId);
     App.onPress(...toCanvas(e));
   });
+  canvas.addEventListener("wheel", e => {
+    e.preventDefault();
+    App.onWheel(...toCanvas(e), e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY);
+  }, { passive: false });
   canvas.addEventListener("pointermove", e => {
     if (finger !== null && e.pointerId !== finger) return;
     App.mouse = toCanvas(e);
     if (App.sliding) App.slideVolume(App.mouse[0]);
     if (App.dragging) App.onDrag(...App.mouse);
+    if (App.grab) App.scroll[App.grab.key] = Math.max(0, Math.min(App.grab.most,
+      App.grab.start + App.grab.from - App.mouse[1]));
   });
   // some browsers only unlock sound when the finger lifts
   canvas.addEventListener("pointerup", e => {
@@ -1953,7 +2310,7 @@ function listen() {
     if (e.pointerId !== finger) return;
     finger = null;
     App.dragging = false; App.path = [];
-    App.sliding = false; App.pending = null;
+    App.sliding = false; App.pending = null; App.grab = null;
   });
   canvas.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") App.mouse = [-1, -1]; });
   canvas.addEventListener("contextmenu", e => e.preventDefault());
@@ -1966,7 +2323,7 @@ function frame() {
   App.update();
   ctx.setTransform(App.scale, 0, 0, App.scale, 0, 0);
   App.draw();
-  links.hidden = App.state !== "menu" || App.page === "modes";
+  links.hidden = App.state !== "menu" || App.page === "modes" || App.page === "scores";
   requestAnimationFrame(frame);
 }
 
