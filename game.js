@@ -654,10 +654,10 @@ const App = {
       this.scores = found;
     } catch (e) { this.scores = "The leaderboard is not available right now."; }
   },
-  // Fetch a day's leaderboard, first sending your score if it is still waiting.
-  refreshScores(day) {
+  // Fetch a day's leaderboard. `post`: also send your waiting score (you pressed the button).
+  refreshScores(day, post = false) {
     const record = this.record(day);
-    if (record && !record.posted && this.player.name) this.askServer(day, "api/score",
+    if (post && record && !record.posted && this.player.name) this.askServer(day, "api/score",
       { day, player: this.player.id, name: this.player.name, words: record.words });
     else this.askServer(day, this.scoresPath(day));
   },
@@ -682,13 +682,14 @@ const App = {
     this.player.line = { rounds: [...g.rounds, g.round()], posted: false,
       score: g.score, griddles: g.plates, words: g.log.length };
     this.savePlayer();
-    if (this.player.name) this.refreshLine();
   },
-  async refreshLine() {
-    const run = this.player.line, send = run && !run.posted && this.player.name;
+  async refreshLine(post = false) {
+    const run = this.player.line, send = post && run && !run.posted && this.player.name;
     this.lineScores = FETCHING;
     try {
-      const reply = await fetch(send ? "api/line" : `api/line?name=${encodeURIComponent(this.player.name)}`,
+      // your line on this board may be under a different name from today's daily
+      const mine = this.player.lineName || this.player.name;
+      const reply = await fetch(send ? "api/line" : `api/line?name=${encodeURIComponent(mine)}`,
         send ? { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ player: this.player.id, name: this.player.name, rounds: run.rounds }) } : undefined);
       const found = await reply.json();
@@ -697,11 +698,11 @@ const App = {
         this.lineScores = found.error || "Could not reach the leaderboard.";
         return;
       }
-      if (send) { run.posted = true; this.savePlayer(); }
+      if (send) { run.posted = true; this.player.renamable = true; this.player.lineName = this.player.name; this.savePlayer(); }
       this.lineScores = found;
     } catch (e) { this.lineScores = "The leaderboard is not available right now."; }
   },
-  addLine() { if (this.askName()) this.refreshLine(); },
+  addLine() { if (this.askName()) this.refreshLine(true); },
   // the bulletin board; day and fromEnd are given when coming from an end screen
   showScores(day = centralToday(), fromEnd = false, tab = "daily") {
     if (!fromEnd) this.resetRound();      // from an end screen, the finished game is kept
@@ -727,19 +728,51 @@ const App = {
     for (const s of this.scrollers)
       if (this.hover(...s.box)) this.scrollBy(s.key, by, s.most);
   },
-  // Adds your score without leaving the screen you are on.
+  // A name box, filled in with the name you used last. Null if cancelled or too short.
+  typeName(question) {
+    const typed = window.prompt(`${question} (2 to 12 letters or numbers)`, this.player.name);
+    if (typed === null) return null;
+    const name = typed.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 12).trim();
+    if (name.length < 2) { this.flash = ["Use at least 2 letters", this.now() + 2.5]; return null; }
+    return name;
+  },
+  // Asked every time a score is sent, so it goes up under the name you want that day.
   askName() {
-    if (!this.player.name) {
-      const typed = window.prompt("Your name for the leaderboard (2 to 12 letters or numbers)", "");
-      if (typed === null) return false;
-      const name = typed.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 12);
-      if (name.length < 2) { this.flash = ["Use at least 2 letters", this.now() + 2.5]; return false; }
-      this.player.name = name;
-      this.savePlayer();
-    }
+    const name = this.typeName("Your name for the leaderboard");
+    if (name === null) return false;
+    if (!this.player.lineName) this.player.lineName = this.player.name;
+    this.player.name = name;
+    this.savePlayer();
     return true;
   },
-  addScore(day) { if (this.askName()) this.refreshScores(day); },
+  addScore(day) { if (this.askName()) this.refreshScores(day, true); },
+  hasPosted() {
+    return !!this.player.name && (!!(this.player.line && this.player.line.posted) || !!this.player.renamable ||
+      Object.values(this.player.days).some(d => d.posted));
+  },
+  // Rename the scores already on the boards.
+  async changeName() {
+    const old = this.player.name, name = this.typeName("Your new leaderboard name");
+    const line = this.player.lineName || old;
+    if (name === null || name === old && name === line || this.renaming) return;
+    this.renaming = true;
+    let said = "Could not change the name. Try again later.";
+    try {
+      const reply = await fetch("api/name", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ player: this.player.id, from: line, name }) });
+      const found = await reply.json();
+      if (reply.ok) {
+        this.player.name = name; this.player.renamable = true;
+        this.player.lineName = found.elsewhere ? line : name;
+        this.savePlayer();
+        said = found.elsewhere ? "Changed. Your Line Cook best is from another device." : "Name changed!";
+        this.refreshScores(this.scoreDay);
+        this.refreshLine();
+      } else if (found.error) said = found.error;
+    } catch (e) { /* the message above */ }
+    this.renaming = false;
+    this.flash = [said, this.now() + 3.5];
+  },
   // ---- the share window: a picture of the day's results, and the ways to send it
   openShare() {
     const line = this.mode === "line" && { griddles: this.game.plates, points: this.game.score };
@@ -1119,7 +1152,7 @@ const App = {
     let face = this.paper(color);
     if (this.hover(x, y, w, h)) face = mix(face, WHITE, this.dark ? 0.08 : 0.16);
     this.panel(x, y, w, h, face, mix(face, ESPRESSO, 0.45), 11);
-    this.text(label, x + w / 2, y + h / 2, size, PAPER, "center");
+    this.text(label, x + w / 2, y + h / 2, size, PAPER, "center", true, null, w - 14);
   },
 
   // ---- screens
@@ -1354,7 +1387,7 @@ const App = {
 
   // ---- the bulletin board
   drawBoard() {
-    const dark = this.dark;                             // drawn by day, then turned down at night
+    const dark = this.dark;                             // the board keeps its daytime colors
     this.dark = false;
     let seed = 7;
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -1410,8 +1443,9 @@ const App = {
           () => list.key === "daily" ? this.addScore(this.scoreDay) : this.addLine(), list.color, true, size);
       else {
         const you = typeof list.found === "object" && list.found && list.found.you;
-        this.text(you ? `You: #${you.rank} of ${list.found.total}` : idle, x + w / 2, y + h / 2,
-          you ? size : size - 4, you ? DEEP_TEAL : BROWN, "center", !!you);
+        const top = you && (list.found.percent || Math.ceil(you.rank * 100 / list.found.total));
+        this.text(you ? `You: #${you.rank} of ${list.found.total} \u00b7 Top ${top}%` : idle, x + w / 2, y + h / 2,
+          you ? size : size - 4, you ? DEEP_TEAL : BROWN, "center", !!you, null, tall ? W - 180 : 300);
       }
     };
     // ten rows showing; the rest of the top 100 scrolls into view
@@ -1478,6 +1512,7 @@ const App = {
       note(1336, 660, 118, 112, 0.09, BLUSH, ["Tip the", "cook"], 20);
       note(1336, 136, 112, 100, 0.07, MINT, ["Pie @", "3pm"], 20);
       flash(720, 770);
+      if (this.hasPosted()) this.button(1104, 90, 150, 38, "Change name", () => this.changeName(), BROWN, true, 16);
       this.button(48, 708, 130, 52, "\u2039 Back", () => this.leaveScores(), TEAL, false, 22);
     } else {                                            // a phone: one list at a time, with tabs
       const h = Math.min(H - 270, 1040), top = 150;
@@ -1492,21 +1527,20 @@ const App = {
         this.button(80 + i * (tw + 10), top + 136, tw, 70, name, () => { this.tab = key; Sounds.play("click"); },
           this.tab === key ? { daily: RED, line: TEAL, kitchen: DEEP_TEAL }[key] : [180, 160, 132], false, 26));
       const list = { daily, line, kitchen }[this.tab], step = Math.min(70, (h - 340) / 10);
-      this.text(list.sub, W / 2, top + 230, 22, BROWN, "center", false);
+      if (this.flash && this.now() < this.flash[1])     // a message takes the subtitle's place
+        this.text(this.flash[0], W / 2, top + 230, 24, DEEP_RED, "center", true, null, W - 150);
+      else this.text(list.sub, W / 2, top + 230, 22, BROWN, "center", false);
       rows(list, 86, top + 250, W - 172, step, Math.min(30, Math.round(step * 0.55)));
       foot(list, W / 2 - 160, top + h - 82, 320, 68, 28, "");
       pin(76, top - 4); pin(W - 76, top - 4, TEAL);
       note(150, 86, 190, 88, -0.08, BUTTER, ["Order up!", prettyDay(this.scoreDay)], 22);
       note(W - 160, 82, 190, 84, 0.07, MINT, ["Top 100", "scroll down"], 22);
-      flash(W / 2, top + h + 22);
-      this.button(W / 2 - 120, H - 96, 240, 66, "\u2039 Back", () => this.leaveScores(), TEAL, false, 28);
+      const posted = this.hasPosted();
+      this.button(W / 2 - (posted ? 250 : 120), H - 96, 240, 66, "\u2039 Back", () => this.leaveScores(), TEAL, false, 28);
+      if (posted)
+        this.button(W / 2 + 10, H - 96, 240, 66, "Change name", () => this.changeName(), BROWN, true, 28);
     }
     this.dark = dark;
-    if (dark) {
-      ctx.globalCompositeOperation = "multiply";
-      rect([140, 136, 150], 0, 0, W, H);
-      ctx.globalCompositeOperation = "source-over";
-    }
   },
 
   // ---- playing: the pan
@@ -1959,16 +1993,19 @@ const App = {
     return `${this.game.score} points${top && " \u00b7 " + top}`;
   },
   endButtons() {                                        // the daily can only be played once
-    if (this.mode === "daily")
-      return [["Share", () => this.openShare(), RED], ["Menu", () => this.showMenu(), TEAL]];
+    if (this.mode === "daily") {
+      const record = this.record(this.day), waiting = record && !record.posted && record.words.length;
+      return [["Share", () => this.openShare(), RED],
+        [waiting ? "Add my score" : "Leaderboard", () => this.showScores(this.day, true), DEEP_TEAL],
+        ["Menu", () => this.showMenu(), TEAL]];
+    }
     const again = [["Play Again", () => Ads.between("play-again", () => this.startRound(this.mode)), RED],
       ["Main Menu", () => Ads.between("main-menu", () => this.showMenu()), TEAL]];
-    return this.mode === "line" ? [["Share", () => this.openShare(), BROWN], ...again] : again;
-  },
-  lineButton(x, y, w, h, size) {                        // Line Cook's way to the leaderboard
+    if (this.mode !== "line") return again;
     const run = this.player.line;
-    this.button(x, y, w, h, run && !run.posted ? "Add my score" : "See leaderboard",
-      () => this.showScores(centralToday(), true, "line"), TEAL, true, size);
+    return [["Share", () => this.openShare(), BROWN],
+      [run && !run.posted ? "Add my score" : "Leaderboard",
+        () => this.showScores(centralToday(), true, "line"), DEEP_TEAL], ...again];
   },
   // The daily end screen is wider, with the leaderboard beside your words.
   drawReceipt() {
@@ -1980,24 +2017,23 @@ const App = {
     this.text(title, mid, y + 66, 50, RED, "center");
     this.text(this.scoreLine(), mid, y + 122, 34, ESPRESSO, "center");
     this.text(tally, mid, y + 158, 21, BROWN, "center", false);
-    const wide = 355, line = this.mode === "line", most = line ? 9 : 11;
+    const wide = 355, most = 11;
     this.wordColumn(x + 40, y + 186, wide, "Your best", best.slice(0, most), TEAL, 34, 22);
     this.wordColumn(x + (daily ? 422 : 425), y + 186, wide, missedTitle, missed.slice(0, most), RED, 34, 22);
-    if (line) this.lineButton(mid - 150, y + h - 144, 300, 48);
     if (this.flash && this.now() < this.flash[1])
       this.text(this.flash[0], mid, y + h - 101, 21, DEEP_TEAL, "center");
     if (daily) this.drawCommon(x + 805, y + 186, wide, this.record(this.day));
     this.button(x + w - 200, y + 46, 160, 40, "See the board", () => this.lookAtBoard(true), BROWN, false, 17);
-    const ends = this.endButtons();
+    const ends = this.endButtons(), each = ends.length > 3 ? 172 : 222, gap = each + 20;
     ends.forEach(([label, action, color], n) =>
-      this.button(mid - (ends.length * 246 - 24) / 2 + n * 246, y + h - 78, 222, 54, label, action, color,
-        label === "Share"));
+      this.button(mid - (ends.length * gap - 20) / 2 + n * gap, y + h - 78, each, 54, label, action, color,
+        label !== "Play Again" && label !== "Main Menu" && label !== "Menu"));
   },
   // the same, stacked for an upright phone
   drawTallReceipt() {
     const g = this.game, daily = this.mode === "daily", { title, tally, best, missed, missedTitle } = this.results();
     const line = this.mode === "line";
-    const w = Math.min(W - 28, 760), step = 38, fixed = daily ? 842 : line ? 476 : 376;
+    const w = Math.min(W - 28, 760), step = 38, fixed = daily ? 800 : line ? 476 : 376;
     const rows = Math.max(4, Math.min(11, Math.floor((H - 28 - fixed) / step)));
     const h = fixed + rows * step, x = (W - w) / 2, y = Math.max(8, (H - h) / 2), wide = (w - 52) / 2;
     rect(ESPRESSO, 0, 0, W, H, 120);
@@ -2011,14 +2047,16 @@ const App = {
       this.at(x + 20, y + 264 + rows * step, 1.08, () =>
         this.drawCommon(0, 0, (w - 40) / 1.08, this.record(this.day)));
     }
-    if (line) this.lineButton(x + 40, y + h - 200, w - 80, 72, 28);
     this.button(x + w - 216, y + 40, 196, 60, "See the board", () => this.lookAtBoard(true), BROWN, false, 23);
-    const ends = this.endButtons(), bw = ends.length > 2 ? Math.floor((w - 80) / 3) : 254;
+    // three in a row; Line Cook's four go two by two
+    const ends = this.endButtons(), per = ends.length > 3 ? 2 : ends.length;
+    const bw = per > 2 ? Math.floor((w - 80) / 3) : per === 2 && ends.length > 2 ? (w - 100) / 2 : 254;
+    const first = y + h - 98 - (Math.ceil(ends.length / per) - 1) * 90;
     ends.forEach(([label, action, color], n) =>
-      this.button(W / 2 - (ends.length * (bw + 20) - 20) / 2 + n * (bw + 20), y + h - 98, bw, 78,
-        label, action, color, label === "Share", 28));
+      this.button(W / 2 - (per * (bw + 20) - 20) / 2 + n % per * (bw + 20), first + Math.floor(n / per) * 90, bw, 78,
+        label, action, color, label !== "Play Again" && label !== "Main Menu" && label !== "Menu", 28));
     if (this.flash && this.now() < this.flash[1])
-      this.text(this.flash[0], W / 2, y + h - 114, 22, DEEP_TEAL, "center");
+      this.text(this.flash[0], W / 2, first - 16, 22, DEEP_TEAL, "center");
   },
   paperSlip(x, y, w, h) {
     this.panel(x, y, w, h, PAPER, null, 14);
@@ -2222,7 +2260,7 @@ const App = {
     this.panel(x, y, w, 42, color, mix(color, ESPRESSO, 0.4), 8);
     this.text(title, x + w / 2, y + 21, 22, PAPER, "center");
   },
-  // the day's most found words, as a column of the end screen, and the way to the leaderboard
+  // the day's most found words, as a column of the end screen
   drawCommon(x, y, w, record) {
     this.column(x, y, w, "Most found today", DEEP_TEAL);
     const common = this.common && this.common.day === this.day ? this.common.found : FETCHING;
@@ -2240,8 +2278,6 @@ const App = {
       this.wrap(common === FETCHING ? "Counting the words..." : common, 21, w - 40).forEach((row, n) =>
         this.text(row, mid, y + 72 + n * 32, 21, BROWN, "center", false));
     }
-    this.button(x + 60, y + 390, w - 120, 46, record.posted ? "See leaderboard" : "Add my score",
-      () => this.showScores(this.day, true), TEAL, true);
   },
 };
 

@@ -6,6 +6,7 @@
 //   POST /api/found  {day, player, words}           counts a player's words, once a day
 //   GET  /api/line?name=NAME                        Line Cook's all-time top 100
 //   POST /api/line   {player, name, rounds}         rounds: [{board, words}], one per griddle
+//   POST /api/name   {player, from, name}           rename your own scores on both boards
 
 const json = (body, status = 200) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -309,6 +310,36 @@ async function submitLine(env, request) {
   return json(await lineBoard(env, name));
 }
 
+// ---- a new name for scores already posted. The random ID is never sent out, so only the
+// browser that posted a score can rename it.
+async function rename(env, request) {
+  const text = await request.text();
+  if (text.length > 1000) return json({ error: "Too much data." }, 413);
+  let body;
+  try { body = JSON.parse(text); } catch (e) { return json({ error: "Bad request." }, 400); }
+  const { player, from, name } = body || {};
+  if (typeof player !== "string" || !/^[A-Za-z0-9-]{8,64}$/.test(player) || typeof from !== "string")
+    return json({ error: "Bad request." }, 400);
+  if (typeof name !== "string" || !/^[A-Za-z0-9 _-]{2,12}$/.test(name.trim()) || await rude(env, request, name))
+    return json({ error: "Please choose a different name." }, 422);
+
+  await makeLine(env);
+  const oldKey = nameKey(from), newKey = nameKey(name);
+  const find = key => env.DB.prepare("SELECT player, score FROM line_best WHERE name_key = ?").bind(key).first();
+  const old = await find(oldKey), taken = newKey === oldKey ? null : await find(newKey);
+  if (taken && taken.player !== player) return json({ error: "That name is taken on Line Cook." }, 409);
+
+  await env.DB.prepare("UPDATE scores SET name = ? WHERE player = ?").bind(name.trim(), player).run();
+  if (old && old.player === player) {
+    // one row to a name: if you already hold the new one, the better game stays
+    if (taken) await env.DB.prepare("DELETE FROM line_best WHERE name_key = ?")
+      .bind(old.score > taken.score ? newKey : oldKey).run();
+    await env.DB.prepare("UPDATE line_best SET name_key = ?, name = ? WHERE name_key = ? AND player = ?")
+      .bind(newKey, name.trim(), taken && old.score <= taken.score ? newKey : oldKey, player).run();
+  }
+  return json({ ok: true, elsewhere: !!old && old.player !== player });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -326,6 +357,7 @@ export default {
         return json(await mostFound(env, url.searchParams.get("day") || centralDate(Date.now())));
       }
       if (url.pathname === "/api/line" && request.method === "POST") return await submitLine(env, request);
+      if (url.pathname === "/api/name" && request.method === "POST") return await rename(env, request);
       if (url.pathname === "/api/line" && request.method === "GET") {
         await makeLine(env);
         return json(await lineBoard(env, url.searchParams.get("name")));
