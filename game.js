@@ -1909,7 +1909,7 @@ function resize() {
     if (App.art) loadMore(App.art, App.dark);
   }
   const scale = Math.min(ww / W, wh / H);
-  const w = W * scale, h = H * scale, dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = W * scale, h = H * scale, dpr = Math.min(window.devicePixelRatio || 1, 3);
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
   canvas.style.left = (ww - w) / 2 + "px";
