@@ -1,0 +1,13 @@
+.git
+.gitignore
+.assetsignore
+.wrangler
+node_modules
+.dev.vars*
+.env*
+worker.js
+schema.sql
+package.json
+package-lock.json
+wrangler.jsonc
+wrangler-account.json
