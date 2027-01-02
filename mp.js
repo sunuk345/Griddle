@@ -461,6 +461,7 @@ Object.assign(App, {
       if (!m.sab) m.sab = { at };
       else m.sab.at = s.sab.wait > 0 ? at : Math.min(m.sab.at, now);
       m.sab.left = s.sab.left;
+      m.sab.until = now + s.sab.time / 1000;
     } else if (m.sab) this.dropButter(this.inputValue("sab"));
     if (fresh && e.kind === "revive") {                  // back from the dead
       Sounds.play("stack");
@@ -493,7 +494,7 @@ Object.assign(App, {
   // ---- playing
   mpLeft() {
     const m = this.mp, s = m.room;
-    if (!s || s.phase !== "playing") return 10;
+    if (!s || s.phase !== "playing") return 15;
     return this.now() < m.starts ? s.seconds : Math.max(0, m.ends - this.now());
   },
   canPlay() {
@@ -535,6 +536,7 @@ Object.assign(App, {
     }
     this.tell({ t: "sab", word });
     this.setInput("sab", "");
+    m.sab.until = this.now() + 15;                     // a fresh wait for the other one
     if (--m.sab.left <= 0) { m.spent = true; this.dropButter(word); }
   },
   secondsToBurn() {
@@ -970,7 +972,7 @@ Object.assign(App, {
   },
   drawClock() {
     const s = this.mp.room, left = this.mpLeft(), [cx, cy] = DIAL;
-    const total = s && s.phase === "playing" ? s.seconds : 10;
+    const total = s && s.phase === "playing" ? s.seconds : 15;
     const hot = !!s && s.phase === "playing" && left < 5;
     picture(this.art.dial, cx - 120, cy - 120);
     for (let n = 0; n < 45; n++) {
@@ -1055,7 +1057,11 @@ Object.assign(App, {
       ctx.font = "38px GriddleScript"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillStyle = css([156, 42, 34]); ctx.fillText("Sabotage Butter", x, y - 20);
       ctx.restore();
-      if (m.sab) this.text(m.sab.left === 1 ? "1 try left" : `${m.sab.left} tries left`, x, y - 140, 26, [246, 210, 122], "center");
+      if (m.sab) {                                      // goes left, and how long before the butter goes
+        const wait = Math.max(0, Math.min(15, Math.ceil(m.sab.until - Math.max(this.now(), m.sab.at))));
+        this.text(`${m.sab.left === 1 ? "1 try" : m.sab.left + " tries"} left  \u2022  0:${String(wait).padStart(2, "0")}`,
+          x, y - 140, 26, wait <= 5 ? [240, 150, 130] : [246, 210, 122], "center");
+      }
       if (live) this.button(x - 110, y + 106, 220, 66, "Submit", () => this.sendSab(), RED, false, 28);
       const typing = live && !this.timedOut() && m.blind === null && !m.card;
       if (typing) {

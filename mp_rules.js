@@ -2,16 +2,17 @@
 // that change it; mp_server.js saves it, sends it out and wakes it when a clock runs down.
 
 export const SIZE = 5;                                   // the griddle is 5 by 5
-export const LIVES = 2, START = 10, FLOOR = 3;           // seconds
+export const LIVES = 2, START = 15, FLOOR = 3;           // seconds
 export const SLIDE = 800, HURT = 1800;                   // ms before a clock starts: passing, and after a lost life
 export const HUNT = 45, HUNT_LETTERS = 7;               // a comeback: seconds, and the word it takes
-export const TRIES = 2, SAB_WAIT = 1000;                  // sabotage words for each pass, and ms until the pan
+export const TRIES = 2, SAB_WAIT = 3000;                  // sabotage words for each pass; ms the next player gets first
+export const SHELF = 15000;                               // ms the butter waits for a word before it goes
 export const sting = word => word.length <= 3 ? 1 : { 4: 2, 5: 3, 6: 5 }[word.length] ?? 7;   // seconds a sabotage takes
 export const LATE = 350;                                 // ms of grace for a word still on its way
 export const GRACE = 20000;                              // ms a dropped connection keeps its seat
 export const IDLE = 2 * 3600e3;                          // ms without a move before a lobby closes
 
-// what a word does to the next player's clock: added to a fresh 10 seconds, never carried further
+// what a word does to the next player's clock: added to a fresh 15 seconds, never carried further
 export const change = word => word.length <= 3 ? 3 : { 4: 0, 5: -3, 6: -5 }[word.length] ?? -7;
 
 const DICE = ["AAEEGN", "ABBJOO", "ACHOPS", "AFFKPS", "AOOTTW", "CIMOTU", "DEILRX", "DELRVY",
@@ -107,6 +108,7 @@ export class Room {
 
   // Comeback clocks that have run out. Those players are out for good.
   expire(now) {
+    for (const p of this.d.players) if (p.tries && now >= p.until + LATE) p.tries = 0;   // butter left too long
     for (const p of this.d.players) if (p.hunt && now >= p.hunt + LATE) p.hunt = 0;
   }
 
@@ -120,7 +122,7 @@ export class Room {
     d.used.push(word);
     d.touched = now;
     p.hunt = 0; p.lives = 0; p.gold = 1;                 // one golden heart, and nothing else
-    Object.assign(p, { tries: TRIES, sabAt: now + SAB_WAIT });
+    this.butter([p.id], Math.max(now, d.starts) + SAB_WAIT);
     d.orders = [{ id: p.id, name: p.name, word, add: 0, tag: "revive" }, ...d.orders];
     this.happened("revive", { who: p.id, word });
     return "";
@@ -157,14 +159,16 @@ export class Room {
     if (at < 0) return;
     const p = d.players[at], cooking = d.phase === "playing" && d.turn === id;
     const skipped = [], next = cooking ? this.pass(id, skipped, id) : null;
-    this.butter(skipped, now + SAB_WAIT);
     d.players.splice(at, 1);
     if (d.host === id) d.host = (d.players.find(q => !q.gone) || d.players[0] || {}).id || null;
     this.happened("leave", { who: id, name: p.name, skipped });
     d.touched = now;
     if (d.phase === "playing") {
       if (this.alive().length < 2) this.finish(now, dict);
-      else if (cooking) this.give(next, d.seconds, now, SLIDE);
+      else if (cooking) {
+        this.give(next, d.seconds, now, SLIDE);
+        this.butter(skipped, d.starts + SAB_WAIT);
+      }
     }
   }
 
@@ -183,7 +187,7 @@ export class Room {
 
   // someone passed over for a turn still gets their butter, as though they had passed it on
   butter(ids, at) {
-    for (const id of ids) Object.assign(this.player(id), { tries: TRIES, sabAt: at });
+    for (const id of ids) Object.assign(this.player(id), { tries: TRIES, sabAt: at, until: at + SHELF });
   }
 
   give(id, seconds, now, wait) {
@@ -197,7 +201,7 @@ export class Room {
     if (d.phase !== "waiting" || id !== d.host) return;
     const ready = d.players.filter(p => p.ready && !p.gone);
     if (ready.length < 2 || !this.player(id).ready) return;
-    for (const p of d.players) { p.playing = ready.includes(p); p.lives = p.playing ? LIVES : 0; p.skip = false; p.gold = 0; p.golden = false; p.hunt = 0; p.tries = 0; p.sabAt = 0; }
+    for (const p of d.players) { p.playing = ready.includes(p); p.lives = p.playing ? LIVES : 0; p.skip = false; p.gold = 0; p.golden = false; p.hunt = 0; p.tries = 0; p.sabAt = 0; p.until = 0; }
     d.board = newBoard(dict);
     d.used = []; d.orders = []; d.results = null; d.phase = "playing"; d.touched = now;
     const first = ready[randInt(ready.length)].id;
@@ -216,10 +220,12 @@ export class Room {
     const d = this.d, p = this.player(id);
     if (!this.canSabotage(p)) return "late";
     if (now < (p.sabAt || 0) - 250) return "wait";
+    if (now > p.until + LATE) return "late";
     if (typeof word !== "string" || word.length > 40) return "invalid";
     word = word.toUpperCase();
     if (word.length < 3) return "short";
     p.tries -= 1;
+    p.until = now + SHELF;                               // another word, another fifteen seconds
     d.touched = now;
     if (dict.removed.has(word)) return "removed";
     if (d.used.includes(word)) return "used";
@@ -277,9 +283,7 @@ export class Room {
         return "";
       }
     }
-    Object.assign(this.player(id), { tries: TRIES, sabAt: now + SAB_WAIT });
     const skipped = [], next = this.pass(id, skipped);
-    this.butter(skipped, now + SAB_WAIT);
     // one against one, about to pass to yourself: three letters take time away instead of giving it
     const add = word.length === 3 && next === id && this.alive().length === 2 ? -change(word) : change(word);
     const seconds = Math.max(FLOOR, START + add);
@@ -287,6 +291,7 @@ export class Room {
     this.happened("word", { who: id, to: next, word, add, skipped, boom, hit });
     // after an explosion the clock waits, as it does after any lost heart
     this.give(next, seconds, now, (boom ? HURT : next === id ? SLIDE : 0) + SLIDE);
+    this.butter([id, ...skipped], d.starts + SAB_WAIT);   // once the next cook has had a look
     return "";
   }
 
@@ -298,12 +303,13 @@ export class Room {
     const gold = p.gold > 0;                              // golden hearts go first
     if (gold) p.gold -= 1; else p.lives -= 1;
     this.mourn(p, now);
-    Object.assign(p, { tries: TRIES, sabAt: now + HURT + SLIDE });   // after the heart, and the pan leaving
     const over = this.alive().length < 2, skipped = [], next = over ? null : this.pass(p.id, skipped);
-    this.butter(skipped, now + HURT + SLIDE);
     this.happened("life", { who: p.id, to: next, lives: p.lives, gold, skipped });
     if (over) this.finish(now, dict);
-    else this.give(next, START, now, next === p.id ? HURT + SLIDE : HURT);
+    else {
+      this.give(next, START, now, next === p.id ? HURT + SLIDE : HURT);
+      this.butter([p.id, ...skipped], d.starts + SAB_WAIT);
+    }
   }
 
   finish(now, dict) {
@@ -347,6 +353,7 @@ export class Room {
     const d = this.d, times = [d.touched + IDLE];
     if (d.phase === "playing") times.push(d.ends + LATE);
     for (const p of d.players) if (p.hunt) times.push(p.hunt + LATE);
+    if (d.phase === "playing") for (const p of d.players) if (p.tries) times.push(p.until + LATE);
     for (const p of d.players) if (p.gone && p.gone + GRACE > now) times.push(p.gone + GRACE);
     if (!d.players.length) times.push(d.born + GRACE);
     return Math.max(now + 20, Math.min(...times));
@@ -363,7 +370,7 @@ export class Room {
     // someone hunting their way back sees the board, and their own clock in place of the turn's
     const hunting = d.phase === "playing" && !!me && me.hunt > now;
     return {
-      hunting, sab: this.canSabotage(me) ? { wait: Math.max(0, (me.sabAt || 0) - now), left: me.tries } : null,
+      hunting, sab: this.canSabotage(me) ? { wait: Math.max(0, (me.sabAt || 0) - now), left: me.tries, time: Math.max(0, me.until - now) } : null,
       code: d.code, size: d.size, public: d.public, phase: d.phase, host: d.host, turn: d.turn,
       seconds: hunting ? HUNT : d.seconds, wait: Math.max(0, (hunting ? me.huntStarts : d.starts) - now),
       left: Math.max(0, (hunting ? me.hunt : d.ends) - now),
