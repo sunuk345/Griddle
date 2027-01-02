@@ -5,7 +5,7 @@ export const SIZE = 5;                                   // the griddle is 5 by 
 export const LIVES = 2, START = 10, FLOOR = 3;           // seconds
 export const SLIDE = 800, HURT = 1800;                   // ms before a clock starts: passing, and after a lost life
 export const HUNT = 45, HUNT_LETTERS = 7;               // a comeback: seconds, and the word it takes
-export const COOL = 5000, SAB_WAIT = 1000;                // ms between sabotage words, and until the first pan
+export const TRIES = 2, SAB_WAIT = 1000;                  // sabotage words for each pass, and ms until the pan
 export const sting = word => word.length <= 3 ? 1 : { 4: 2, 5: 3, 6: 5 }[word.length] ?? 7;   // seconds a sabotage takes
 export const LATE = 350;                                 // ms of grace for a word still on its way
 export const GRACE = 20000;                              // ms a dropped connection keeps its seat
@@ -120,7 +120,7 @@ export class Room {
     d.used.push(word);
     d.touched = now;
     p.hunt = 0; p.lives = 0; p.gold = 1;                 // one golden heart, and nothing else
-    p.sabAt = now + SAB_WAIT;
+    Object.assign(p, { tries: TRIES, sabAt: now + SAB_WAIT });
     d.orders = [{ id: p.id, name: p.name, word, add: 0, tag: "revive" }, ...d.orders];
     this.happened("revive", { who: p.id, word });
     return "";
@@ -157,6 +157,7 @@ export class Room {
     if (at < 0) return;
     const p = d.players[at], cooking = d.phase === "playing" && d.turn === id;
     const skipped = [], next = cooking ? this.pass(id, skipped, id) : null;
+    this.butter(skipped, now + SAB_WAIT);
     d.players.splice(at, 1);
     if (d.host === id) d.host = (d.players.find(q => !q.gone) || d.players[0] || {}).id || null;
     this.happened("leave", { who: id, name: p.name, skipped });
@@ -180,6 +181,11 @@ export class Room {
     return null;
   }
 
+  // someone passed over for a turn still gets their butter, as though they had passed it on
+  butter(ids, at) {
+    for (const id of ids) Object.assign(this.player(id), { tries: TRIES, sabAt: at });
+  }
+
   give(id, seconds, now, wait) {
     const d = this.d;
     d.turn = id; d.seconds = seconds;
@@ -191,7 +197,7 @@ export class Room {
     if (d.phase !== "waiting" || id !== d.host) return;
     const ready = d.players.filter(p => p.ready && !p.gone);
     if (ready.length < 2 || !this.player(id).ready) return;
-    for (const p of d.players) { p.playing = ready.includes(p); p.lives = p.playing ? LIVES : 0; p.skip = false; p.gold = 0; p.golden = false; p.hunt = 0; p.held = false; p.sabAt = 0; p.cooled = 0; }
+    for (const p of d.players) { p.playing = ready.includes(p); p.lives = p.playing ? LIVES : 0; p.skip = false; p.gold = 0; p.golden = false; p.hunt = 0; p.tries = 0; p.sabAt = 0; }
     d.board = newBoard(dict);
     d.used = []; d.orders = []; d.results = null; d.phase = "playing"; d.touched = now;
     const first = ready[randInt(ready.length)].id;
@@ -199,21 +205,21 @@ export class Room {
     this.happened("start", { who: first });
   }
 
-  // Anyone who has had the griddle and passed it on may meddle with whoever has it now.
+  // Passing the griddle on earns two goes at whoever has it. Any number can be at it at once.
   canSabotage(p) {
     const d = this.d;
-    return d.phase === "playing" && !!p && p.playing && hearts(p) > 0 && !!p.held && d.turn !== p.id;
+    return d.phase === "playing" && !!p && p.playing && hearts(p) > 0 && p.tries > 0 && d.turn !== p.id;
   }
 
-  // A word typed blind, on the butter. Found or not, it is five seconds until the next.
+  // A word typed blind, on the butter. Found or not, it uses up one of the two.
   sabotage(id, word, dict, now) {
     const d = this.d, p = this.player(id);
     if (!this.canSabotage(p)) return "late";
-    if (now < Math.max(p.sabAt || 0, p.cooled || 0) - 250) return "wait";
+    if (now < (p.sabAt || 0) - 250) return "wait";
     if (typeof word !== "string" || word.length > 40) return "invalid";
     word = word.toUpperCase();
     if (word.length < 3) return "short";
-    p.cooled = now + COOL;
+    p.tries -= 1;
     d.touched = now;
     if (dict.removed.has(word)) return "removed";
     if (d.used.includes(word)) return "used";
@@ -271,8 +277,9 @@ export class Room {
         return "";
       }
     }
-    Object.assign(this.player(id), { held: true, sabAt: now + SAB_WAIT });
+    Object.assign(this.player(id), { tries: TRIES, sabAt: now + SAB_WAIT });
     const skipped = [], next = this.pass(id, skipped);
+    this.butter(skipped, now + SAB_WAIT);
     // one against one, about to pass to yourself: three letters take time away instead of giving it
     const add = word.length === 3 && next === id && this.alive().length === 2 ? -change(word) : change(word);
     const seconds = Math.max(FLOOR, START + add);
@@ -291,8 +298,9 @@ export class Room {
     const gold = p.gold > 0;                              // golden hearts go first
     if (gold) p.gold -= 1; else p.lives -= 1;
     this.mourn(p, now);
-    Object.assign(p, { held: true, sabAt: now + HURT + SLIDE });   // after the heart, and the pan leaving
+    Object.assign(p, { tries: TRIES, sabAt: now + HURT + SLIDE });   // after the heart, and the pan leaving
     const over = this.alive().length < 2, skipped = [], next = over ? null : this.pass(p.id, skipped);
+    this.butter(skipped, now + HURT + SLIDE);
     this.happened("life", { who: p.id, to: next, lives: p.lives, gold, skipped });
     if (over) this.finish(now, dict);
     else this.give(next, START, now, next === p.id ? HURT + SLIDE : HURT);
@@ -355,7 +363,7 @@ export class Room {
     // someone hunting their way back sees the board, and their own clock in place of the turn's
     const hunting = d.phase === "playing" && !!me && me.hunt > now;
     return {
-      hunting, sab: this.canSabotage(me) ? { wait: Math.max(0, Math.max(me.sabAt || 0, me.cooled || 0) - now) } : null,
+      hunting, sab: this.canSabotage(me) ? { wait: Math.max(0, (me.sabAt || 0) - now), left: me.tries } : null,
       code: d.code, size: d.size, public: d.public, phase: d.phase, host: d.host, turn: d.turn,
       seconds: hunting ? HUNT : d.seconds, wait: Math.max(0, (hunting ? me.huntStarts : d.starts) - now),
       left: Math.max(0, (hunting ? me.hunt : d.ends) - now),
