@@ -31,11 +31,7 @@ const MODES = {
   line: { name: "Line Cook", size: 3, words: 25, maxWords: 80, fewE: true, stack: 6, seconds: 90,
     plates: true, plateBonus: 3 },
 };
-// Kitchen Master's new letters get wilder over the first hotAfter words. At the start they
-// come up about as often as on the dice and at least `easy` words are left to find. By the
-// end, `wild` of the odds are spread evenly over A to Z and only `hard` words are promised.
 const DOUBLE_E = 0.22;                                 // how often a second E gets through (fewE)
-const KITCHEN = { hotAfter: 25, wild: 0.7, easy: 30, hard: 4 };
 const SLIDE_WAIT = 0.75, SLIDE_TIME = 0.8;              // Line Cook: the last flip, then the new pan
 const SHARE_W = 600, SHARE_H = 640, SHARE_SCALE = 1.2, SHARE_TIME = 2.2;     // the share picture
 const SHINE_TIME = 1.6;                                 // how long a new letter glows
@@ -111,25 +107,8 @@ function points(word) {
   return { 5: 20, 6: 30, 7: 50 }[n] || 100 + 10 * (n - 8);
 }
 
-// How likely each pancake face is. wild 0: as often as on the dice. wild 1: all the same.
-function letterOdds(wild) {
-  const faces = R.DICE.join(""), odds = new Map();
-  for (const ch of "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-    odds.set(ch === "Q" ? "QU" : ch, (1 - wild) * (faces.split(ch).length - 1) / faces.length + wild / 26);
-  return odds;
-}
-
-// Takes one face out of the odds, at random.
-function draw(odds) {
-  let at = Math.random() * [...odds.values()].reduce((sum, w) => sum + w, 0), face;
-  for (const [key, weight] of odds) {
-    face = key;
-    at -= weight;
-    if (at < 0) break;
-  }
-  odds.delete(face);
-  return face;
-}
+// Every face Kitchen Master can flip over to, each as likely as the others.
+const FACES = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map(ch => ch === "Q" ? "QU" : ch);
 
 class Game {
   constructor(words, removed) {
@@ -178,31 +157,16 @@ class Game {
     this.found = []; this.stack = 0;
   }
 
-  // Kitchen Master: a new letter for pancake i, always a different one. used: the pancakes
-  // of the word just made. The new letter is drawn at random. It is only drawn again if it
-  // would spell a new word using nothing but those pancakes, or leave too little to find.
-  swapLetter(i, used) {
+  // Kitchen Master: a new letter for pancake i, always a different one, every other letter
+  // equally likely. It is only drawn again if it would leave no word at all to find.
+  swapLetter(i) {
     const old = this.board[i], found = new Set(this.found);
-    const heat = Math.min(1, this.found.length / KITCHEN.hotAfter);
-    const floor = Math.round(KITCHEN.easy + (KITCHEN.hard - KITCHEN.easy) * heat);
-    const odds = letterOdds(KITCHEN.wild * heat);
-    odds.delete(old);
-    const others = used.filter(cell => cell !== i);
-    let best = null;
-    while (odds.size) {
-      const face = draw(odds);
-      this.board[i] = face;
-      const solutions = this.solve();
-      let fresh = 0;
-      for (const w of solutions) if (!found.has(w)) fresh++;
-      const without = this.solve(others);
-      const gift = [...this.solve(used)].some(w => !found.has(w) && !without.has(w));
-      const good = !gift && fresh >= floor;
-      const worth = good ? Infinity : fresh + (gift ? 0 : 1e6);    // the best of a bad lot
-      if (!best || worth > best[2]) best = [face, solutions, worth];
-      if (good) break;
+    const faces = FACES.filter(face => face !== old);
+    while (faces.length) {
+      this.board[i] = faces.splice(randInt(faces.length), 1)[0];
+      this.solutions = this.solve();
+      if ([...this.solutions].some(w => !found.has(w))) break;
     }
-    [this.board[i], this.solutions] = best;
     for (const w of this.solutions) this.seen.add(w);
     return old;
   }
@@ -992,7 +956,7 @@ const App = {
             oldBurn, true]);
     }
     if (this.rules().swaps)                            // remember the old letter until mid-flip
-      this.swaps.set(path[0], [this.flips.get(path[0])[0], this.game.swapLetter(path[0], path)]);
+      this.swaps.set(path[0], [this.flips.get(path[0])[0], this.game.swapLetter(path[0])]);
   },
 
   update() {
@@ -1313,7 +1277,7 @@ const App = {
       ["ADDITIONAL\nGAME MODES", "More ways to play", () => this.openPage("modes"), 27],
       ["LEADERBOARD", "See the leaders", () => this.showScores(), 34],
       ["MULTIPLAYER", "Cook with friends", () => this.openMultiplayer(), 34],
-      ["SETTINGS", 'The "Kitchen"', () => this.openPage("settings")]];
+      ["SETTINGS", "The Cupboard", () => this.openPage("settings")]];
     items.forEach(([name, blurb, action, size = 36], n) => {
       const top = y + 49 + n * 126;
       this.choice(x + 2, top, w - 4, 100, name, blurb, action, size);

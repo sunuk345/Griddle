@@ -137,8 +137,15 @@ export class Lobby {
       } else if (m.t === "word") {
         const dictNow = await words(this.env);
         room.burn(dictNow, now);
+        room.expire(now);
         const why = room.word(who.id, m.word, dictNow, now);
         if (why) { this.send(ws, { t: "no", why, word: String(m.word).slice(0, 40) }); }
+      } else if (m.t === "sab") {
+        const dictNow = await words(this.env);
+        room.burn(dictNow, now);
+        room.expire(now);
+        const why = room.sabotage(who.id, m.word, dictNow, now);
+        if (why) this.send(ws, { t: "no", why, sab: true, word: String(m.word).slice(0, 40) });
       } else if (m.t === "again") {
         room.again(who.id, now);
       } else if (m.t === "leave") {
@@ -168,6 +175,7 @@ export class Lobby {
       if (!room) return;
       const now = Date.now();
       if (room.d.phase === "playing") room.burn(await words(this.env), now);
+      room.expire(now);
       room.sweep(now);
       await this.save(room);
     });

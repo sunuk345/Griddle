@@ -5,8 +5,8 @@
 (() => {
 const WARM = [255, 214, 130], COOL = [170, 214, 232], TEAL_SIGN = [44, 112, 108], RED_SIGN = [184, 54, 48];
 const PASS = 0.8, HEART = 1.8, BREAK = 0.9, SKIP_BLUE = [70, 160, 255];
-const NOPE = { invalid: "Not a word", removed: "Not a word", used: "Already used", short: "3 letters or more",
-  apart: "Not connected", late: "Too late" };
+const NOPE = { invalid: "Not a word", removed: "Not a word", used: "Already used", short: "3 letters or more", wait: "Not yet",
+  apart: "Not connected", late: "Too late", seven: "7 letters or more" };
 const signed = n => `${n > 0 ? "+" : n < 0 ? "\u2212" : "\u00b1"}${Math.abs(n)} sec`;
 const ease = f => { f = Math.max(0, Math.min(1, f)); return f * f * (3 - 2 * f); };
 const store = {
@@ -363,7 +363,8 @@ Object.assign(App, {
     this.resetRound();
     this.game.size = 5; this.game.board = []; this.game.found = [];
     Object.assign(this.mp, { page: "table", code, name, token: null, room: null, you: null, tries: 0, seen: 0,
-      leaving: null, arrive: null, blind: null, blindDue: null, breaks: {}, hurt: null, gain: null, over: null, flash: null, join: null, sent: false });
+      leaving: null, arrive: null, blind: null, blindDue: null, breaks: {}, hurt: null, gain: null, over: null, flash: null, join: null, sent: false, sab: null, sabOut: null, card: false });
+    this.setInput("sab", "");
     this.dial();
     Sounds.play("click");
   },
@@ -407,7 +408,9 @@ Object.assign(App, {
     const m = this.mp;
     if (msg.t === "seat") { m.token = msg.token; m.tries = 0; }
     else if (msg.t === "gone") this.bounce(msg.reason);
-    else if (msg.t === "no") {
+    else if (msg.t === "no" && msg.sab) {              // the butter: it has already slid away
+      if (msg.why !== "removed") { this.note = [NOPE[msg.why] || "Not a word", BLUSH, this.now() + 1.4]; Sounds.play("bad"); }
+    } else if (msg.t === "no") {
       m.sent = false;
       this.note = [NOPE[msg.why] || "Not a word", BLUSH, this.now() + 1.4];
       Sounds.play("bad");
@@ -419,9 +422,13 @@ Object.assign(App, {
     m.room = s; m.you = you;
     m.starts = now + s.wait / 1000; m.ends = now + s.left / 1000;
     if (mine) this.game.board = mine;
+    const me = s.players.find(p => p.id === you);
+    m.huntsAt = now;                                     // the other comeback clocks count from here
     const fresh = was && e.n > m.seen;
     m.seen = e.n;
-    const moved = !was || was.turn !== s.turn || fresh && (e.kind === "word" || e.kind === "life" || e.kind === "start");
+    // hunting a way back, the pan stays put however often the others pass theirs
+    const moved = !was || was.hunting !== s.hunting ||
+      !s.hunting && (was.turn !== s.turn || fresh && (e.kind === "word" || e.kind === "life" || e.kind === "start"));
     if (moved) {
       Object.assign(this, { dragging: false, path: [], typed: "", note: null });
       m.sent = false; m.lastTick = null; m.blindDue = null;
@@ -435,6 +442,31 @@ Object.assign(App, {
       // five letters: the flash of the removed-word flashbang for whoever is next, to look at only
       if (e.word.length === 5 && e.to === you) m.blindDue = m.starts;
     }
+    const sab = fresh && (e.kind === "sab" ? e : e.sab);   // a sabotage, perhaps the one that ran the clock out
+    if (sab) {
+      Sounds.play("plop");
+      if (sab.who === you && sab.word.length >= 7) m.gain = now;
+      if (sab.who === you) this.note = [sab.word, BUTTER, now + 0.9];
+      if (sab.to === you && e.kind === "sab") {
+        this.note = ["Sabotaged!", BLUSH, now + 1.2];
+        if (sab.word.length === 5) m.blindDue = Math.max(now, m.starts);
+      }
+    }
+    // the butter: s.sab says whether there is one for you, and how long until it is in
+    if (s.sab) {
+      const at = now + s.sab.wait / 1000;
+      if (!m.sab) m.sab = { at };
+      else m.sab.at = s.sab.wait > 0 ? at : Math.min(m.sab.at, now);
+    } else if (m.sab) {
+      if (now >= m.sab.at - PASS) m.sabOut = { from: now, word: this.inputValue("sab") };
+      m.sab = null;
+      this.setInput("sab", "");
+    }
+    if (fresh && e.kind === "revive") {                  // back from the dead
+      Sounds.play("stack");
+      if (e.who === you) { m.gain = now; this.note = [e.word, BUTTER, now + 1.2]; }
+    }
+    if (was && was.hunting && !s.hunting && me && me.lives + me.gold <= 0 && s.phase === "playing") Sounds.play("over");
     if (fresh && e.boom) {                               // GRIDDLE: heard by everyone
       Sounds.play("explosion");
       const mine = (e.hit || []).find(h => h.id === you);
@@ -476,9 +508,28 @@ Object.assign(App, {
       Sounds.play("bang");
       return;
     }
-    if (word.length < 3) { this.note = [NOPE.short, BLUSH, this.now() + 1.2]; return; }
+    const hunting = this.mp.room && this.mp.room.hunting;
+    if (word.length < (hunting ? 7 : 3)) { this.note = [hunting ? NOPE.seven : NOPE.short, BLUSH, this.now() + 1.2]; return; }
     this.mp.sent = true;
     this.tell({ t: "word", word });
+  },
+  // ---- sabotage
+  butterReady() {
+    const m = this.mp;
+    return m.page === "table" && !!m.sab && this.now() >= m.sab.at - 0.05 && !this.timedOut();
+  },
+  sendSab() {
+    const m = this.mp, word = this.inputValue("sab").trim().toUpperCase();
+    if (!this.butterReady() || !word) return;
+    if (word.length < 3) { this.note = [NOPE.short, BLUSH, this.now() + 1.2]; return; }
+    if (this.game.removed.has(word)) {                  // the usual answer to those, and the turn is spent
+      Object.assign(this, { timeoutAt: this.now(), note: null });
+      Sounds.play("bang");
+    }
+    this.tell({ t: "sab", word });
+    m.sabOut = { from: this.now(), word };              // found or not, it leaves
+    m.sab = { at: this.now() + 5, cooling: true };
+    this.setInput("sab", "");
   },
   secondsToBurn() {
     const left = this.mpLeft();
@@ -546,6 +597,12 @@ Object.assign(App, {
       else this.mpPage("signs");
       return;
     }
+    if (m.page === "table" && this.butterReady()) {      // keys go to the butter, clicked on or not
+      if (event.key === "Enter") { event.preventDefault(); this.sendSab(); }
+      else if (event.key === "Backspace") { event.preventDefault(); this.setInput("sab", this.inputValue("sab").slice(0, -1)); }
+      else if (/^[a-z]$/i.test(event.key)) this.setInput("sab", (this.inputValue("sab") + event.key.toUpperCase()).slice(0, 20));
+      return;
+    }
     if (m.page !== "table" || !this.canPlay() || this.dragging) return;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -575,6 +632,7 @@ Object.assign(App, {
         if (e.key === "Escape") { el.blur(); this.onKey(e); }
       });
       el.addEventListener("input", () => {
+        if (key === "sab") el.value = el.value.toUpperCase().replace(/[^A-Z]/g, "");
         if (key === "code") { el.value = el.value.toUpperCase().replace(/[^A-Z]/g, ""); this.mp.scroll = 0; this.mp.asked = this.now() - 2.6; }
       });
       if (key === "name") el.value = store.name || this.player.name.slice(0, 10);
@@ -819,7 +877,7 @@ Object.assign(App, {
       const a = -Math.PI / 2 + i * 2 * Math.PI / s.size, p = s.players[i];
       const px = x + 92 * Math.cos(a), py = y + 92 * Math.sin(a);
       if (!p) { this.seat(px, py - 13, 20, null); continue; }
-      const playing = s.phase === "playing", out = playing && p.lives <= 0, away = p.gone || !playing && !p.ready;
+      const playing = s.phase === "playing", out = playing && p.lives + p.gold <= 0, away = p.gone || !playing && !p.ready;
       const turn = s.turn === p.id;
       this.seat(px, py - 13, 20, { i, turn, out: out || away, gold: playing && p.golden });
       if (playing && !out && p.skip) skipRing(px, py - 13, 24, this.now());
@@ -835,7 +893,11 @@ Object.assign(App, {
       const gold = playing ? p.gold : 0, shown = gold > 2 ? 1 : gold, count = gold > 2 ? `\u00d7${gold}` : "";
       const extra = count ? width(count, 12) + 3 : 0, step = shown ? 16 : 18;
       const first = px - ((1 + shown) * step + extra) / 2;
-      for (let k = 0; k < 2 + shown; k++) heart(first + k * step, py + 31, 2, k >= 2 || lives > k, false, k >= 2);
+      const hunt = out && p.hunt ? Math.ceil(p.hunt / 1000 - (this.now() - m.huntsAt)) : 0;
+      if (hunt > 0) {                                    // still hunting a way back: their clock
+        round([246, 212, 122], px - 20, py + 23, 40, 16, 5);
+        this.text(`0:${String(Math.min(45, hunt)).padStart(2, "0")}`, px, py + 31.5, 12, DEEP_RED, "center");
+      } else for (let k = 0; k < 2 + shown; k++) heart(first + k * step, py + 31, 2, k >= 2 || lives > k, false, k >= 2);
       if (count) {
         const tx = first + (1 + shown) * step + 10, tw = width(count, 12) + 6;
         round(PAPER, tx - 2, py + 23, tw, 16, 5);
@@ -865,19 +927,25 @@ Object.assign(App, {
     const dragged = m.pull && Math.abs(m.pull[0] - this.mouse[1]) / z > 4;
     ctx.save();
     ctx.beginPath(); ctx.rect(1140, top, 268, tallness); ctx.clip();
-    orders.forEach(({ name, word, add }, k) => {
+    orders.forEach(({ name, word, add, tag }, k) => {
       const y = top + 4 + k * step - m.read;
       if (y + slip < top || y > top + tallness) return;
       this.panel(1148, y, wide, slip, k ? PAPER : [250, 226, 164], [214, 190, 150], 10);
       // point at a slip (tap, on a phone) for what the word means
       const from = Math.max(y, top), to = Math.min(y + slip, top + tallness);
       if (to > from && !dragged) this.wordSpots.push([this.place(1148, from, wide, to - from), word]);
-      this.text(name, 1164, y + slip * .28, 16, BROWN, "left", false);
+      if (tag === "sab") {                               // red outline, and the name picked out in red
+        ctx.save(); ctx.lineWidth = 4; ctx.strokeStyle = css(this.ink(DEEP_RED));
+        ctx.beginPath(); ctx.roundRect(1149, y + 1, wide - 2, slip - 2, 10); ctx.stroke(); ctx.restore();
+        round(this.ink(DEEP_RED), 1158, y + 8, Math.min(wide - 120, width(name, 16) + 18), 25, 7);
+        this.text(name, 1167, y + slip * .28, 16, PAPER, "left", true, null, wide - 138);
+      } else this.text(name, 1164, y + slip * .28, 16, BROWN, "left", false);
       this.text(word, 1164, y + slip * .69, 27, ESPRESSO, "left", true, null, wide - 112);
       const chip = 30, mid = y + slip / 2, x = 1148 + wide - 88;
-      const color = add < 0 ? DEEP_RED : add > 0 ? DEEP_TEAL : BROWN;
+      const back = tag === "revive";                     // not a passed word: a way back in
+      const color = back ? [176, 124, 20] : add < 0 ? DEEP_RED : add > 0 ? DEEP_TEAL : BROWN;
       round(this.ink(color), x, mid - chip / 2, 78, chip, chip / 2);
-      this.text(signed(add), x + 39, mid, 14, PAPER, "center");
+      this.text(back ? "BACK!" : signed(add), x + 39, mid, 14, PAPER, "center");
     });
     ctx.restore();
     if (most) {
@@ -911,7 +979,10 @@ Object.assign(App, {
     const say = text => { this.panel(34, 728, 264, 60, BUTTER, null, 12); this.text(text, 166, 758, 21, ESPRESSO, "center", true, null, 240); };
     if (!s || !m.ws) return say("Connecting...");
     if (s.phase === "playing") {
+      if (s.hunting) return say("Find 7+ letters!");
       const who = s.players.find(p => p.id === s.turn);
+      if (m.sab && m.sab.cooling && this.now() < m.sab.at)
+        return say(`Butter in ${Math.ceil(m.sab.at - this.now())}...`);
       return say(s.turn === m.you ? "Your griddle!" : who ? `${who.name} is cooking...` : "Cooking...");
     }
     const ready = s.players.filter(p => p.ready && !p.gone).length;
@@ -932,6 +1003,77 @@ Object.assign(App, {
       const f = (now - m.arrive) / PASS;
       pan(far * (1 - ease(f)), s.board, this.secondsToBurn());
     }
+    this.drawSabotage(far);
+  },
+
+  drawSabotage(far) {
+    const m = this.mp, now = this.now();
+    if (!this.art.pan) return;
+    if (m.sabOut) {
+      const f = (now - m.sabOut.from) / PASS;
+      if (f >= 1) m.sabOut = null;
+      else this.drawButter(-far * ease(f), m.sabOut.word, false);
+    }
+    if (!m.sab) return;
+    const f = (now - (m.sab.at - PASS)) / PASS;
+    if (f >= 0) this.drawButter(far * (1 - ease(f)), this.inputValue("sab"), f >= 1);
+    else {
+      const [px, py] = this.panSpot();
+      if (m.sab.cooling && !m.sabOut) {                  // the bare stove, and how long is left
+        round([42, 34, 32], px - 130, py - 7, 260, 14, 7);
+        const full = 254 * Math.max(0, Math.min(1, 1 - (m.sab.at - now) / 5));
+        if (full > 8) round([244, 198, 78], px - 127, py - 4, full, 8, 4);
+      }
+      this.keepTyping(px - 150, py + 8);
+    }
+  },
+
+  // A phone's keyboard closes when its box goes, so between pans the box is only unseen.
+  keepTyping(x, y) {
+    const el = inputs.sab;
+    if (!el || !this.mp.sab || document.activeElement !== el) return;
+    this.input("sab", x, y, 300, 50, "Type a word", 20, () => this.sendSab());
+    el.style.opacity = "0";
+  },
+
+  // an empty pan, and a stick of butter to write on
+  drawButter(slid, word, live) {
+    const [px, py] = this.panSpot(), m = this.mp;
+    this.at(px + slid - PAN_X, py - PAN_Y, 1, () => {
+      picture(this.art.pan, PAN_X - 360, PAN_Y - 360);
+      const x = PAN_X, y = PAN_Y, red = [192, 57, 47], wrap = [247, 237, 210];
+      const face = (color, points) => {
+        ctx.beginPath(); points.forEach(([a, b]) => ctx.lineTo(x + a, y + b));
+        ctx.fillStyle = css(color); ctx.fill();
+      };
+      ctx.fillStyle = css([0, 0, 0], .35);
+      ctx.beginPath(); ctx.ellipse(x + 12, y + 83, 269, 26, 0, 0, Math.PI * 2); ctx.fill();
+      face(wrap, [[-235, -69], [-205, -99], [265, -99], [235, -69]]);
+      face([205, 189, 146], [[235, -69], [265, -99], [265, 39], [235, 69]]);
+      round([242, 231, 200], x - 235, y - 69, 470, 138, 6);
+      for (const side of [-235, 171])                    // checked ends, like a diner wrapper
+        for (let i = 0; i < 4; i++)
+          for (let j = 0; j < 9; j++) {
+            ctx.fillStyle = css((i + j) % 2 ? red : [251, 243, 218]);
+            ctx.fillRect(x + side + i * 16, y - 69 + j * 138 / 9, 16, 138 / 9);
+          }
+      this.text("GRIDDLE CREAMERY", x, y - 48, 17, red, "center");
+      ctx.save();
+      ctx.font = "38px GriddleScript"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillStyle = css([156, 42, 34]); ctx.fillText("Sabotage Butter", x, y - 20);
+      ctx.restore();
+      const typing = live && !this.timedOut() && m.blind === null && !m.card;
+      if (typing) {
+        this.input("sab", x - 150, y + 8, 300, 50, "Type a word", 20, () => this.sendSab());
+        const el = inputs.sab;
+        Object.assign(el.style, { fontSize: Math.max(16, parseFloat(el.style.height) * .54) + "px", opacity: "1", textAlign: "center", borderRadius: "999px", borderColor: "#9c2a22", padding: "0 12px" });
+        if (!m.sab.focused && matchMedia("(pointer: fine)").matches) { el.focus(); m.sab.focused = true; }
+      } else {
+        round([255, 253, 245], x - 150, y + 8, 300, 50, 25);
+        this.text(word || "Type a word", x, y + 34, word ? 30 : 22, word ? [62, 36, 28] : [169, 138, 74], "center", true, null, 270);
+        this.keepTyping(x - 150, y + 8);
+      }
+    });
   },
 
   drawKitchen() {
@@ -964,6 +1106,7 @@ Object.assign(App, {
     }
     if (results) { this.buttons = []; this.wordSpots = []; this.drawWinner(); }
     if (!this.dragging && !this.timedOut()) this.drawDefinition();
+    m.card = this.wordSpots.some(([r]) => this.hover(...r));   // the butter's box would sit on top of the card
     if (!this.dark) {
       const v = Math.floor(R.DAY_BRIGHTNESS * 255 / 100);
       ctx.globalCompositeOperation = "multiply";
